@@ -28,6 +28,7 @@
 # Environment overrides:  TILE_BLOCKS, TILE_BLOCK, TILE_LIMIT, TILE_NAMES (comma-separated), FORCE=1,
 # SPINUP_SIMULATION_YEARS_MAXIMUM, SPINUP_CLIMATOLOGY_START, SPINUP_CLIMATOLOGY_STOP,
 # PRECIPITATION_SCALINGS, DELTA_TEMPERATURES, OUTPUT_FREQUENCY, OUTPUT_DIR, FORCING_CACHE_GIB,
+# STATION_CORRECTION (1, the default, or 0), ALBEDO_RECORD (a path, or none),
 # DONOR_MAX_DISTANCE_KM, CLAIM_STALE_HOURS, SUPPLEMENTARY=1, PRECIPITATION_PHASE (jennings2018,
 # the default, or threshold), HOLD_PRECIPITATION_PHASE (1, the default under jennings2018, or 0),
 # PHYSICS_MEMBER (see run_settings.jl),
@@ -36,7 +37,7 @@
 # To widen the perturbation grid, run the extra points as a supplementary sweep into their own
 # OUTPUT_DIR and join them on with `merge_tile_perturbations`; the existing points are not re-run.
 #
-# Sizing: a 60-band tile over the 9 × 11 grid is 5,940 simulations, and one simulation is the spinup plus
+# Sizing: a 60-band tile over the 13 × 11 grid is 8,580 simulations, and one simulation is the spinup plus
 # the transient. Both scale with the record: over a 7-year record a simulation was about 10 s, and the
 # full ERA5-Land record is eleven times longer with a `:representative` spinup costing about 2.2x the
 # model-years of an averaged one. Measure with a TILE_LIMIT or TILE_NAMES subset before committing to a
@@ -76,13 +77,14 @@ const FORCING_RECORD = era5_land_record_span(joinpath(CLIMATE_CACHE, "cache"))
 const RUN_TIME = run_time_range(ARGS, FORCING_RECORD)
 const TIME_RANGE = RUN_TIME.time_range
 
-# The perturbation grid the downstream fit searches: 9 precipitation scalings × 11 temperature offsets.
-# The fit interpolates linearly between nodes, so node spacing sets its error. In a perfect-model test
-# against a dense 14 × 19 sweep on four tiles (Alps, Iceland, Arctic Canada, Alaska), fitting each target
-# with only these nodes gives accumulation and runoff errors of p95 ≈ 2 % and area-weighted bias ≈ +0.5 %,
-# runoff measured relative to accumulation. Wider spacing fails the bias limit of 1 %. The temperature
-# axis is what matters: runoff on cold tiles rises steeply between −1 and +2 K, so that span carries a
-# node every 0.5–1 K, while thinning the scaling axis costs little.
+# The perturbation grid the downstream fit searches: 11 precipitation scalings × 13 temperature offsets,
+# symmetric about the unperturbed forcing on both axes: the temperature offsets about 0 K, and the
+# scalings about 1 on a log scale (each scaling above 1 has its reciprocal below), so a fit can move as
+# far toward less forcing as toward more. The fit interpolates linearly between nodes, so node spacing
+# sets its error. In a perfect-model test against a dense 14 × 19 sweep on four tiles (Alps, Iceland,
+# Arctic Canada, Alaska), nodes every 0.5–1 K between −1 and +2 K kept accumulation and runoff errors
+# within p95 ≈ 2 % and area-weighted bias ≈ +0.5 %; runoff on cold tiles rises steeply over that span.
+# This grid holds that spacing over ±1 K, 1 K steps to ±4 K and a node at ±6 K.
 #
 # `1.0` and `0.0` must be present, except under `SUPPLEMENTARY`. They are the baseline the reports and
 # the reference discharge locate with `findfirst`, and a grid without them silently loses both.
@@ -91,10 +93,10 @@ const TIME_RANGE = RUN_TIME.time_range
 # they are what a re-run reproduces, and they are in git.
 const PRECIPITATION_SCALINGS = haskey(ENV, "PRECIPITATION_SCALINGS") ?
     parse.(Float64, split(ENV["PRECIPITATION_SCALINGS"], ",")) :
-    [0.25, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0]
+    [0.25, 1 / 3, 0.5, 2 / 3, 0.8, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0]
 const DELTA_TEMPERATURES = haskey(ENV, "DELTA_TEMPERATURES") ?
     parse.(Float64, split(ENV["DELTA_TEMPERATURES"], ",")) :
-    [-3.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    [-6.0, -4.0, -3.0, -2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0]
 
 # Ceiling on the spinup, not the convergence test: bands exit on the drift criterion well inside this on
 # glacier firn, so the ceiling only binds on an outlier. A column that reaches it is kept and counted
@@ -174,6 +176,26 @@ const SUPPLEMENTARY = get(ENV, "SUPPLEMENTARY", "0") == "1"
 const PRECIPITATION_PHASE = Symbol(get(ENV, "PRECIPITATION_PHASE", "jennings2018"))
 const HOLD_PRECIPITATION_PHASE = get(ENV, "HOLD_PRECIPITATION_PHASE",
                                      PRECIPITATION_PHASE === :jennings2018 ? "1" : "0") == "1"
+
+# ERA5-Land corrected toward on-ice weather stations (`era5land_station_correction`), the forcing the GEMB
+# defaults were calibrated on: by the tile's dominant RGI 7.0 region (`tile_station_correction`), the
+# alpine longwave offset and wind factor outside the Arctic, and the Arctic ice-cap wind factor without a
+# longwave offset in Arctic Canada, the Greenland periphery, Svalbard and the Russian Arctic.
+# `STATION_CORRECTION=0` runs uncorrected ERA5-Land.
+const STATION_CORRECTION = let s = get(ENV, "STATION_CORRECTION", "1")
+    s in ("0", "1") || error("STATION_CORRECTION must be 0 or 1, got $(repr(s))")
+    s == "1"
+end
+
+# Daily MODIS white-sky albedo assimilated per band (`band_albedo_assimilation`): the record
+# `modis_band_daily.jl` writes, of MCD43A3 500 m pixels at least 95 % glacier in RGI 7.0. Under the
+# clear-day rule (`band_albedo_observation`): snow only on clear days, exposed ice every day, nothing
+# before the record, and a band without pixels borrowing the nearest observed band within 200 m.
+# `ALBEDO_RECORD` names the file, `ALBEDO_RECORD=none` runs free; with neither the default is
+# `<CLIMATE_CACHE>/modis_band_daily_white_sky.nc`, which must exist.
+const ALBEDO_RECORD = let r = get(ENV, "ALBEDO_RECORD", joinpath(CLIMATE_CACHE, "modis_band_daily_white_sky.nc"))
+    r == "none" ? nothing : (isfile(r) ? r : error("no albedo record at $r; set ALBEDO_RECORD, or ALBEDO_RECORD=none to run free"))
+end
 
 # Which slice of the tile list this process owns, as `TILE_BLOCK` of `TILE_BLOCKS`, 1-based.
 #
@@ -260,6 +282,10 @@ function settings_rows()
         env_setting("precipitation phase", string(PRECIPITATION_PHASE), "PRECIPITATION_PHASE"),
         env_setting("phase under ΔT", HOLD_PRECIPITATION_PHASE ? "held at the unperturbed forcing" :
                                       "recomputed from the offset", "HOLD_PRECIPITATION_PHASE"),
+        env_setting("station forcing correction", STATION_CORRECTION ? "longwave and wind, by RGI region" :
+                                                   "none", "STATION_CORRECTION"),
+        env_setting("albedo assimilation", ALBEDO_RECORD === nothing ? "none (free run)" :
+                                            "MODIS white-sky, clear-day rule: $(ALBEDO_RECORD)", "ALBEDO_RECORD"),
         background_black_carbon_setting(),
         effective_black_carbon_setting(),
         column_profiles_setting(),
@@ -435,6 +461,11 @@ function run_tile(i, tile, name, path, mp; token, cache)
                                   glacier_correction = GLACIER_CORRECTION)
     black_carbon = tile_background_black_carbon(tile.core)
     effective = tile_effective_black_carbon(tile.core)
+    station = STATION_CORRECTION ? tile_station_correction(tile.core) : nothing
+    albedo = ALBEDO_RECORD === nothing ? nothing :
+             band_albedo_assimilation(read_band_albedo_record(ALBEDO_RECORD, tile.name);
+                                      longitude = (tile.bounds.lon_min + tile.bounds.lon_max) / 2,
+                                      latitude = (tile.bounds.lat_min + tile.bounds.lat_max) / 2)
     # Must carry the same settings the run below records, or a file written under one compares as current
     # against another and the change never takes effect. `run_parameter_differences` only compares keys
     # present in *both* dicts, so a setting omitted here is a setting the skip test cannot notice —
@@ -451,7 +482,8 @@ function run_tile(i, tile, name, path, mp; token, cache)
                                    effective_black_carbon = effective,
                                    physics_member = PHYSICS_MEMBER,
                                    precipitation_phase = PRECIPITATION_PHASE,
-                                   hold_precipitation_phase = HOLD_PRECIPITATION_PHASE)
+                                   hold_precipitation_phase = HOLD_PRECIPITATION_PHASE,
+                                   station_correction = station, albedo_observation = albedo)
 
     status = read_glacier_tile_status(path)
     disposition = FORCE ? :rebuild :
@@ -526,6 +558,7 @@ function run_tile(i, tile, name, path, mp; token, cache)
                                 physics_member = PHYSICS_MEMBER,
                                 precipitation_phase = PRECIPITATION_PHASE,
                                 hold_precipitation_phase = HOLD_PRECIPITATION_PHASE,
+                                station_correction = station, albedo_observation = albedo,
                                 on_output = profiles,
                                 restart = appending ? restart : nothing)
     catch err

@@ -100,8 +100,14 @@ _tree_state(dir) = sort!([(joinpath(root, f), filesize(joinpath(root, f)), mtime
     mv(_production_fixture(), joinpath(climate, "cache"))
     script = joinpath(_REPO, "scripts", "gemb_tile_sweep.jl")
     sweep(args...) = addenv(`$(Base.julia_cmd()) --project=$_REPO --startup-file=no $script $args`,
-                            "CLIMATE_CACHE" => climate, "SHOW_SETTINGS" => "1")
+                            "CLIMATE_CACHE" => climate, "SHOW_SETTINGS" => "1", "ALBEDO_RECORD" => "none")
     out = String(read(sweep(), String))
+    @test occursin(r"albedo assimilation +none \(free run\)", out)
+    @test occursin(r"station forcing correction +longwave and wind, by RGI region", out)
+    # Without ALBEDO_RECORD the default record must exist: a sweep never runs free by accident.
+    err = IOBuffer()
+    @test !success(pipeline(addenv(sweep(), "ALBEDO_RECORD" => nothing); stdout = devnull, stderr = err))
+    @test occursin("no albedo record at $(joinpath(climate, "modis_band_daily_white_sky.nc"))", String(take!(err)))
     @test occursin("1950-01-02 .. 2026-08-14T23:00", out)
     @test occursin("start of the cached record, end of the cached record", out)
     @test occursin(r"spinup climatology +1951-01-01 \.\. 1980-12-31T23:00", out)
@@ -556,7 +562,7 @@ end
 
     # The tile sweep writes, and the native run reads, the same directory by default: the physics
     # member's under `TILE_RUN_DIR`. The launcher agrees with the scripts.
-    @test settings.TILE_RUN_DIR == "tile_runs_v2"
+    @test settings.TILE_RUN_DIR == "tile_runs_v3"
     for script in ("gemb_tile_sweep.jl", "gemb_native_run.jl")
         @test occursin("tile_run_dir(CLIMATE_CACHE)",
                        read(joinpath(_REPO, "scripts", script), String))
@@ -576,7 +582,7 @@ end
     @test occursin("1950-01-02 .. 2026-08-14T23:00", out)       # the whole cached record
     @test occursin(r"spinup climatology +1951-01-01 \.\. 1980-12-31T23:00", out)
     @test occursin(fit, out)
-    @test occursin(joinpath(climate, "tile_runs_v2", default), out)
+    @test occursin(joinpath(climate, "tile_runs_v3", default), out)
     @test occursin(Regex("physics member +" * default), out)
     err = IOBuffer()
     @test !success(pipeline(native(mktempdir()); stdout = devnull, stderr = err))

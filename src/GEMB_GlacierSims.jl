@@ -150,8 +150,12 @@ include("physics_members.jl")
 export physics_member, physics_model_parameters, physics_member_parameters, effective_black_carbon
 export PHYSICS_GRAIN_VARIANTS, PHYSICS_BAND_DECOUPLING, PHYSICS_IMPURITY
 
+include("band_albedo_observation.jl")
+export BAND_ALBEDO_SOURCES, BAND_ALBEDO_OBSERVATION_DEFAULTS, read_band_albedo_record,
+       band_albedo_observation, band_albedo_assimilation, solar_noon_steps, daily_transmissivity
+
 include("glacier_tile_run.jl")
-export gemb_glacier_tile, GlacierTileRun, tile_run_parameters, geotile_id
+export gemb_glacier_tile, GlacierTileRun, tile_run_parameters, geotile_id, tile_station_correction
 export TILE_MASS_VARIABLES, TILE_HEIGHT_VARIABLES, TILE_DIAGNOSTIC_VARIABLES
 export LOST_AREA_FRACTION_MAXIMUM, DROPPED_BAND_CAUSES, dropped_band_cause_code
 
