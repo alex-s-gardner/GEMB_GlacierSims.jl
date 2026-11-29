@@ -37,7 +37,7 @@
 # To widen the perturbation grid, run the extra points as a supplementary sweep into their own
 # OUTPUT_DIR and join them on with `merge_tile_perturbations`; the existing points are not re-run.
 #
-# Sizing: a 60-band tile over the 13 × 11 grid is 8,580 simulations, and one simulation is the spinup plus
+# Sizing: a 60-band tile over the 9 × 11 grid is 5,940 simulations, and one simulation is the spinup plus
 # the transient. Both scale with the record: over a 7-year record a simulation was about 10 s, and the
 # full ERA5-Land record is eleven times longer with a `:representative` spinup costing about 2.2x the
 # model-years of an averaged one. Measure with a TILE_LIMIT or TILE_NAMES subset before committing to a
@@ -77,14 +77,14 @@ const FORCING_RECORD = era5_land_record_span(joinpath(CLIMATE_CACHE, "cache"))
 const RUN_TIME = run_time_range(ARGS, FORCING_RECORD)
 const TIME_RANGE = RUN_TIME.time_range
 
-# The perturbation grid the downstream fit searches: 11 precipitation scalings × 13 temperature offsets,
+# The perturbation grid the downstream fit searches: 11 precipitation scalings × 9 temperature offsets,
 # symmetric about the unperturbed forcing on both axes: the temperature offsets about 0 K, and the
 # scalings about 1 on a log scale (each scaling above 1 has its reciprocal below), so a fit can move as
 # far toward less forcing as toward more. The fit interpolates linearly between nodes, so node spacing
 # sets its error. In a perfect-model test against a dense 14 × 19 sweep on four tiles (Alps, Iceland,
 # Arctic Canada, Alaska), nodes every 0.5–1 K between −1 and +2 K kept accumulation and runoff errors
 # within p95 ≈ 2 % and area-weighted bias ≈ +0.5 %; runoff on cold tiles rises steeply over that span.
-# This grid holds that spacing over ±1 K, 1 K steps to ±4 K and a node at ±6 K.
+# This grid holds 1 K steps to ±4 K.
 #
 # `1.0` and `0.0` must be present, except under `SUPPLEMENTARY`. They are the baseline the reports and
 # the reference discharge locate with `findfirst`, and a grid without them silently loses both.
@@ -96,7 +96,7 @@ const PRECIPITATION_SCALINGS = haskey(ENV, "PRECIPITATION_SCALINGS") ?
     [0.25, 1 / 3, 0.5, 2 / 3, 0.8, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0]
 const DELTA_TEMPERATURES = haskey(ENV, "DELTA_TEMPERATURES") ?
     parse.(Float64, split(ENV["DELTA_TEMPERATURES"], ",")) :
-    [-6.0, -4.0, -3.0, -2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0]
+    [-4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0]
 
 # Ceiling on the spinup, not the convergence test: bands exit on the drift criterion well inside this on
 # glacier firn, so the ceiling only binds on an outlier. A column that reaches it is kept and counted
