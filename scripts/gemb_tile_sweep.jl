@@ -37,7 +37,7 @@
 # To widen the perturbation grid, run the extra points as a supplementary sweep into their own
 # OUTPUT_DIR and join them on with `merge_tile_perturbations`; the existing points are not re-run.
 #
-# Sizing: a 60-band tile over the 9 × 11 grid is 5,940 simulations, and one simulation is the spinup plus
+# Sizing: a 60-band tile over the 9 × 10 grid is 5,400 simulations, and one simulation is the spinup plus
 # the transient. Both scale with the record: over a 7-year record a simulation was about 10 s, and the
 # full ERA5-Land record is eleven times longer with a `:representative` spinup costing about 2.2x the
 # model-years of an averaged one. Measure with a TILE_LIMIT or TILE_NAMES subset before committing to a
@@ -77,10 +77,11 @@ const FORCING_RECORD = era5_land_record_span(joinpath(CLIMATE_CACHE, "cache"))
 const RUN_TIME = run_time_range(ARGS, FORCING_RECORD)
 const TIME_RANGE = RUN_TIME.time_range
 
-# The perturbation grid the downstream fit searches: 11 precipitation scalings × 9 temperature offsets,
-# symmetric about the unperturbed forcing on both axes: the temperature offsets about 0 K, and the
-# scalings about 1 on a log scale (each scaling above 1 has its reciprocal below), so a fit can move as
-# far toward less forcing as toward more. The fit interpolates linearly between nodes, so node spacing
+# The perturbation grid the downstream fit searches: 10 precipitation scalings × 9 temperature offsets.
+# The temperature offsets are symmetric about 0 K. The scalings are symmetric about 1 on a log scale
+# (each scaling above 1 has its reciprocal below) from 1/3 to 3, with 4 above. The floor is 1/3, not 1/4:
+# a fit needing less than a third of the forcing's precipitation is compensating for another error, not
+# correcting the precipitation. The fit interpolates linearly between nodes, so node spacing
 # sets its error. In a perfect-model test against a dense 14 × 19 sweep on four tiles (Alps, Iceland,
 # Arctic Canada, Alaska), nodes every 0.5–1 K between −1 and +2 K kept accumulation and runoff errors
 # within p95 ≈ 2 % and area-weighted bias ≈ +0.5 %; runoff on cold tiles rises steeply over that span.
@@ -93,7 +94,7 @@ const TIME_RANGE = RUN_TIME.time_range
 # they are what a re-run reproduces, and they are in git.
 const PRECIPITATION_SCALINGS = haskey(ENV, "PRECIPITATION_SCALINGS") ?
     parse.(Float64, split(ENV["PRECIPITATION_SCALINGS"], ",")) :
-    [0.25, 1 / 3, 0.5, 2 / 3, 0.8, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0]
+    [1 / 3, 0.5, 2 / 3, 0.8, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0]
 const DELTA_TEMPERATURES = haskey(ENV, "DELTA_TEMPERATURES") ?
     parse.(Float64, split(ENV["DELTA_TEMPERATURES"], ",")) :
     [-4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0]
