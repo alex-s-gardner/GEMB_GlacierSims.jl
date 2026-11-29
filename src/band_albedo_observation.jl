@@ -55,7 +55,8 @@ function read_band_albedo_record(path::AbstractString, tile_name::AbstractString
     NCDatasets.NCDataset(path) do ds
         tiles = ds["tile"][:]
         cols = findall(==(name), tiles)
-        day0 = Date(2000, 1, 1) + Day(Int(ds["day"][1]))
+        # The day axis is CF time ("days since 2000-01-01"), which NCDatasets decodes to DateTime.
+        day0 = Date(first(ds["day"][:]))
         history = string(get(ds.attrib, "history", ""))
         isempty(cols) && return (; path = String(path), history, day0, band_lo = Int[],
                                  n_pixels = Int[], albedo = Matrix{Float32}(undef, ds.dim["day"], 0))

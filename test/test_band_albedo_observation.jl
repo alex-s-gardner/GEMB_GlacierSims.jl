@@ -8,7 +8,9 @@ function _band_record_file(band_lo, albedo_of; tile = "N46_E010", days = 3 * 366
     NCDatasets.NCDataset(path, "c") do ds
         NCDatasets.defDim(ds, "day", days); NCDatasets.defDim(ds, "unit", length(band_lo) + 1)
         ds.attrib["history"] = "test record"
-        NCDatasets.defVar(ds, "day", Int32, ("day",))[:] = 0:(days - 1)
+        v = NCDatasets.defVar(ds, "day", Int32, ("day",);
+                              attrib = ["units" => "days since 2000-01-01", "calendar" => "proleptic_gregorian"])
+        v.var[:] = 0:(days - 1)
         NCDatasets.defVar(ds, "tile", String, ("unit",))[:] = [fill(tile, length(band_lo)); "S10_W078"]
         NCDatasets.defVar(ds, "band_lo", Int32, ("unit",))[:] = [band_lo; 4000]
         NCDatasets.defVar(ds, "n_pixels", Int32, ("unit",))[:] = [fill(7, length(band_lo)); 1]
