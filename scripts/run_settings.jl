@@ -17,7 +17,7 @@ const SHOW_SETTINGS = get(ENV, "SHOW_SETTINGS", "0") == "1"
 # runs from, so the two agree without either being told. `run_tile_sweep.sh` carries the same name. A
 # new name is a new set of tile runs: GlacierHydrology.jl reads every file in the directory its
 # GEMB run id and physics member name.
-const TILE_RUN_DIR = "tile_runs_v2"
+const TILE_RUN_DIR = "tile_runs_v3"
 
 # The last calendar year of the default spinup climatology window, shared by the tile sweep and the
 # native run so that their windows, which the native run's reference check compares, agree. See

@@ -662,7 +662,7 @@ _old_default_parameters(; kwargs...) = initialize_parameters(;
         @test call(d, :tile_background_black_carbon, cells) ==
               background_black_carbon("11"; basis = :bc_dust, optics = :snicar_adv3)
         @test call(d, :tile_effective_black_carbon, cells) === nothing
-        @test call(d, :tile_run_dir, "/cache") == "/cache/tile_runs_v2/$default"
+        @test call(d, :tile_run_dir, "/cache") == "/cache/tile_runs_v3/$default"
         # The launcher carries the same default member and directory.
         sh = read(joinpath(repo, "scripts", "run_tile_sweep.sh"), String)
         @test occursin("PHYSICS_MEMBER=\"\${PHYSICS_MEMBER:-$(get_(d, :DEFAULT_PHYSICS_MEMBER))}\"", sh)
@@ -678,7 +678,7 @@ _old_default_parameters(; kwargs...) = initialize_parameters(;
         @test get_(c, :PHYSICS_MEMBER).band_rule == (; rule = :shaw)
         @test get_(c, :BACKGROUND_BLACK_CARBON) === :off
         @test call(c, :tile_background_black_carbon, cells) === nothing
-        @test call(c, :tile_run_dir, "/cache") == "/cache/tile_runs_v2/C-kshaw-bc0"
+        @test call(c, :tile_run_dir, "/cache") == "/cache/tile_runs_v3/C-kshaw-bc0"
         # A Shaw member fills its rule with the tile's band k; the fitted member does not.
         tile = (; core = cells, bounds = (lon_min = 6.0, lon_max = 8.0, lat_min = 44.0, lat_max = 46.0))
         iv = hypsometry_intervals(cells)

@@ -241,6 +241,16 @@ neither key) does not compare as current against a run that asks for either.
 - `effective_black_carbon = nothing`: an effective loading as [`effective_black_carbon`](@ref)
   returns it, used in place of `mp.black_carbon_snow` as `background_black_carbon` is, with its
   variant, region values and table checksum recorded. At most one of the two may be given.
+- `station_correction = nothing`: `(; group, wind_group)` of [`era5land_station_correction`](@ref)
+  (either may be `nothing`), applied to every band's forcing before the perturbations; see
+  [`tile_station_correction`](@ref). Recorded as `forcing_station_correction` and
+  `forcing_wind_correction`.
+- `albedo_observation = nothing`: [`band_albedo_assimilation`](@ref) of the tile's daily MODIS record,
+  or `nothing` for a free run. Each band carries the white-sky observation
+  [`band_albedo_observation`](@ref) gives it, as GEMB's `albedo_observed_white_sky` layer, at every
+  perturbation; the observation is the same at every temperature offset and precipitation scaling.
+  The record and rule are recorded in the run parameters (`albedo_observation*`), and each band's
+  source, donor band, pixel count and number of observed days in its provenance.
 - `physics_member = nothing`: the [`physics_member`](@ref) this run is, or `nothing`. When given,
   the run parameters name it (`physics_*`), and the tile throws before any GEMB run unless `mp`, the
   band decoupling rule `applied` was resolved with, and the impurity loading are the ones it names.
@@ -286,7 +296,9 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
                            effective_black_carbon = nothing,
                            physics_member = nothing,
                            precipitation_phase::Symbol = :jennings2018,
-                           hold_precipitation_phase::Bool = precipitation_phase === :jennings2018)
+                           hold_precipitation_phase::Bool = precipitation_phase === :jennings2018,
+                           station_correction = nothing,
+                           albedo_observation = nothing)
     GEMB_ClimateForcing._check_precipitation_phase(precipitation_phase)
     precipitation_phase === :threshold && hold_precipitation_phase && throw(ArgumentError(
         "hold_precipitation_phase needs precipitation_phase = :jennings2018; the threshold partition " *
@@ -328,6 +340,11 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
         (delta_temperatures, precipitation_scalings) :
         (union_grid(delta_temperatures, validation_grid[1]),
          union_grid(precipitation_scalings, validation_grid[2]))
+    if station_correction !== nothing
+        bands = [merge(b, (; forcing = era5land_station_correction(b.forcing, station_correction.group;
+                                                                   wind_group = station_correction.wind_group)))
+                 for b in bands]
+    end
     if precipitation_phase === :jennings2018
         bands = [merge(b, (; forcing = with_snowfall_fraction(b.forcing))) for b in bands]
     end
@@ -354,7 +371,23 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
                                      climatology_method = SPINUP_CLIMATOLOGY_METHOD,
                                      climatology_n_years = SPINUP_CLIMATOLOGY_N_YEARS,
                                      background_black_carbon, effective_black_carbon,
-                                     physics_member, precipitation_phase, hold_precipitation_phase)
+                                     physics_member, precipitation_phase, hold_precipitation_phase,
+                                     station_correction, albedo_observation)
+
+    # Each band's observation on the full record, before a restart trims it: a band keeps its own
+    # series however `_runnable_bands` and `_bands_after` reshape the list.
+    if albedo_observation !== nothing
+        bands = map(bands) do b
+            times = collect(lookup(b.forcing, Ti))
+            obs = band_albedo_observation(albedo_observation.record, b, times;
+                                          longitude = albedo_observation.longitude,
+                                          latitude = albedo_observation.latitude,
+                                          albedo_observation.rule...)
+            merge(b, (; albedo_observed_white_sky = DimArray(obs.values, (Ti(times),)),
+                      albedo_observation_source = obs.source, albedo_observation_donor_lo = obs.donor_lo,
+                      albedo_observation_n_pixels = obs.n_pixels, albedo_observation_n_days = obs.n_days))
+        end
+    end
 
     # Resuming: keep only forcing newer than the saved state, and let each run inherit its saved column
     # instead of spinning up again. The saved time is the last *output* time, and every forcing step up to
@@ -371,6 +404,8 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
         # masked by a `ForcingUpToDate` from a record that was never extended.
         _validate_restart_parameters(restart, parameters; force_restart, what = "tile")
         bands = _bands_after(bands, restart.time)
+        albedo_observation === nothing || (bands = [merge(b, (; albedo_observed_white_sky =
+            b.albedo_observed_white_sky[Ti(Where(t -> t > restart.time))])) for b in bands])
         n_new = length(dims(first(bands).forcing, Ti))
         n_new >= MIN_FORCING_STEPS || throw(ForcingUpToDate(restart.time, n_new))
         @info "Resuming tile from saved profiles" restart_time=restart.time new_steps=n_new bands=n_band
@@ -400,9 +435,13 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
         # already decoupled. Rebuilt per task rather than shared across perturbations, so concurrent
         # tasks never hand each other the same object. The impurity metadata is the run's own, which
         # `gemb` requires the forcing's impurity layers to equal.
-        cf = initialize_forcing(_with_impurity_metadata(_perturbed_forcing(band.forcing, delta, pscale;
-                                                                           hold_precipitation_phase),
-                                                        mp))
+        # The observation is attached after the perturbation: NaN marks a step without one, which the
+        # adjustments' finite-value validation would refuse.
+        perturbed = _perturbed_forcing(band.forcing, delta, pscale; hold_precipitation_phase)
+        albedo_observation === nothing ||
+            (perturbed = _with_layer(perturbed, :albedo_observed_white_sky,
+                                     parent(band.albedo_observed_white_sky)))
+        cf = initialize_forcing(_with_impurity_metadata(perturbed, mp))
 
         # The band's own bare-ice albedo, carried on the band by `resolve_downscaling`. Built per
         # task, so concurrent tasks never share it, and used for the spinup as well as the run: a
@@ -904,6 +943,13 @@ function _band_provenance(band)
     # The source is its `BARE_ICE_ALBEDO_SOURCES` index, because these become numeric variables.
     prov["bare_ice_albedo"] = Float64(band.albedo_ice)
     prov["bare_ice_albedo_source"] = Float64(bare_ice_albedo_source_code(band.albedo_ice_source))
+    if hasproperty(band, :albedo_observation_source)
+        prov["albedo_observation_source"] = Float64(findfirst(==(band.albedo_observation_source),
+                                                              BAND_ALBEDO_SOURCES) - 1)
+        prov["albedo_observation_donor_lower"] = band.albedo_observation_donor_lo
+        prov["albedo_observation_n_pixels"] = Float64(band.albedo_observation_n_pixels)
+        prov["albedo_observation_n_days"] = Float64(band.albedo_observation_n_days)
+    end
     for source in DOWNSCALING_SOURCES
         for key in ("glacier_decoupling_factor_n_$source",
                     "glacier_decoupling_factor_n_$(source)_above_freezing",
@@ -942,6 +988,8 @@ that `mp`, `applied` and the loading are the configuration it names.
 
 `precipitation_phase` and `hold_precipitation_phase` (see [`gemb_glacier_tile`](@ref), whose defaults
 they share) are recorded as `physics_precipitation_phase` and `physics_precipitation_phase_held`.
+`station_correction` and `albedo_observation` (see [`gemb_glacier_tile`](@ref)) add
+`forcing_station_correction`, `forcing_wind_correction` and the `albedo_observation*` keys.
 """
 function tile_run_parameters(mp::ModelParameters, applied::AppliedDownscaling; spinup_window,
                              simulation_years_maximum = nothing, convergence_drift_fac = nothing,
@@ -949,7 +997,8 @@ function tile_run_parameters(mp::ModelParameters, applied::AppliedDownscaling; s
                              climatology_method = nothing, climatology_n_years = nothing,
                              background_black_carbon = nothing, effective_black_carbon = nothing,
                              physics_member = nothing, precipitation_phase::Symbol = :jennings2018,
-                             hold_precipitation_phase::Bool = precipitation_phase === :jennings2018)
+                             hold_precipitation_phase::Bool = precipitation_phase === :jennings2018,
+                             station_correction = nothing, albedo_observation = nothing)
     mp = _with_snow_loading(mp, background_black_carbon, effective_black_carbon)
     physics_member === nothing || _assert_physics_member(physics_member, mp, applied,
                                                          background_black_carbon,
@@ -987,6 +1036,12 @@ function tile_run_parameters(mp::ModelParameters, applied::AppliedDownscaling; s
     physics_member === nothing || merge!(params, physics_member_parameters(physics_member))
     params["physics_precipitation_phase"] = string(precipitation_phase)
     params["physics_precipitation_phase_held"] = hold_precipitation_phase
+    # Recorded only when given, so a tile written without them still compares as current.
+    if station_correction !== nothing
+        params["forcing_station_correction"] = string(something(station_correction.group, "none"))
+        params["forcing_wind_correction"] = string(something(station_correction.wind_group, "none"))
+    end
+    albedo_observation === nothing || merge!(params, _albedo_observation_parameters(albedo_observation))
     for field in propertynames(mp)
         field in GEMB.DERIVED_PARAMETERS && continue
         params["model_" * string(field)] = getproperty(mp, field)
@@ -1012,4 +1067,20 @@ function _with_snow_loading(mp, background_black_carbon, effective_black_carbon)
         "give a background loading or an effective loading, not both"))
     loading = background_black_carbon === nothing ? effective_black_carbon : background_black_carbon
     return loading === nothing ? mp : _with_black_carbon_snow(mp, loading.black_carbon_snow)
+end
+
+"""
+    tile_station_correction(cells) -> NamedTuple
+
+The station correction of a tile's glacier forcing, for the `station_correction` keyword of
+[`gemb_glacier_tile`](@ref): `(; group, wind_group)` of [`era5land_station_correction`](@ref) for
+the RGI 7.0 o1 region holding most of the tile's glacier area ([`tile_rgi_o1_region`](@ref)),
+glaciers and ice caps rather than ice sheets: no longwave offset and the `:arctic_ice_cap` wind
+factor in Arctic Canada, the Greenland periphery, Svalbard and the Russian Arctic, and `:alpine`
+for both elsewhere.
+"""
+function tile_station_correction(cells)
+    region = tile_rgi_o1_region(cells)
+    arctic = region in _UNCORRECTED_RGI_REGIONS
+    return (; group = arctic ? nothing : :alpine, wind_group = arctic ? :arctic_ice_cap : :alpine)
 end

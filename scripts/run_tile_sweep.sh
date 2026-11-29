@@ -38,7 +38,7 @@
 # logs.
 #
 # Environment: TILE_BLOCKS (default 96), CLIMATE_CACHE, PHYSICS_MEMBER (default S-kfit-table, as in
-# run_settings.jl), OUTPUT_DIR (default $CLIMATE_CACHE/tile_runs_v2/$PHYSICS_MEMBER), EFFECTIVE_LOADING_TABLE,
+# run_settings.jl), OUTPUT_DIR (default $CLIMATE_CACHE/tile_runs_v3/$PHYSICS_MEMBER), EFFECTIVE_LOADING_TABLE,
 # JULIA, FORCING_CACHE_GIB, TILE_NAMES, FORCE,
 # CLAIM_STALE_HOURS, SPINUP_SIMULATION_YEARS_MAXIMUM, HEAP_SIZE_HINT.
 
@@ -59,7 +59,7 @@ CLIMATE_CACHE="${CLIMATE_CACHE:-/mnt/bylot-r3/data/era5land}"
 # where the logs and claims below are kept.
 PHYSICS_MEMBER="${PHYSICS_MEMBER:-S-kfit-table}"
 export PHYSICS_MEMBER
-OUTPUT_DIR="${OUTPUT_DIR:-$CLIMATE_CACHE/tile_runs_v2/$PHYSICS_MEMBER}"
+OUTPUT_DIR="${OUTPUT_DIR:-$CLIMATE_CACHE/tile_runs_v3/$PHYSICS_MEMBER}"
 export OUTPUT_DIR
 LOG_DIR="$OUTPUT_DIR/logs"
 

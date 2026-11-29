@@ -3589,6 +3589,9 @@ include("test_wind_correction.jl")
 
 include("test_column_profiles.jl")
 
+# Per-band MODIS albedo observation; uses `_tiny_tile_run` of `test_pipeline_audit.jl`.
+include("test_band_albedo_observation.jl")
+
 include("test_dem_archive.jl")
 
 include("test_run_launch.jl")

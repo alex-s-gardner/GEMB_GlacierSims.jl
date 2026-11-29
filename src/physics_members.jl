@@ -60,7 +60,7 @@ each sets:
 - `S`: GEMB's default snow set: `C` with the fresh-snow temperature term refitted on SNOTEL seasonal
   snow (`new_snow_method = :vanKampenhout2017SNOTEL`), destructive metamorphism tapering above
   100 kg m⁻³ (`destructive_metamorphism_density`), and GEMB's default wind packing
-  (`GEMB.CROCUS_FIRN_WIND_PACKING`), which the GEMB firn calibration was made with;
+  (`GEMB.CROCUS_FIRN_WIND_PACKING`, none), which the GEMB firn calibration was made with;
 - `B250`, `B300`: `B` with a constant fresh-snow density of 250 or 300 kg m⁻³
   (`new_snow_method = :Constant`, `new_snow_density`);
 - `C250`, `C300`, `C350`: `C`'s settling (`:Crocus` densification with destructive metamorphism)
@@ -101,8 +101,7 @@ const PHYSICS_GRAIN_VARIANTS = (
                    new_snow_density = 350.0, destructive_metamorphism_density = 175.0)),
     S = (; description = "Flanner & Zender (2006) grain growth; SNOTEL-calibrated van Kampenhout " *
                          "et al. (2017) fresh snow; Crocus densification with destructive " *
-                         "metamorphism at 100 kg m-3; Keenan et al. (2021) wind packing with the " *
-                         "Walter et al. (2024) temperature taper, 250 m fetch",
+                         "metamorphism at 100 kg m-3; GEMB's default wind packing",
          model = (; grain_growth_method = :FlannerZender2006, new_snow_method = :vanKampenhout2017SNOTEL,
                   densification_method = :Crocus, destructive_metamorphism = true,
                   GEMB.CROCUS_FIRN_WIND_PACKING...,
