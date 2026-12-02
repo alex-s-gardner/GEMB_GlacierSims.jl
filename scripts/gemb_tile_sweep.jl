@@ -198,6 +198,43 @@ const ALBEDO_RECORD = let r = get(ENV, "ALBEDO_RECORD", joinpath(CLIMATE_CACHE, 
     r == "none" ? nothing : (isfile(r) ? r : error("no albedo record at $r; set ALBEDO_RECORD, or ALBEDO_RECORD=none to run free"))
 end
 
+# Dry impurity deposition per band (GEMB's `impurity_dry_deposition_rate`, ppmw d-1), read from a CSV with
+# columns `tile`, `band_lo`, `rate_ppmw_d`: one row per band, rates for the tile's bands by lower edge.
+# A band missing from the table takes the rate of the nearest listed band of its tile; a tile missing
+# from it runs at the model default. `DEPOSITION_TABLE` names the file; unset, every band runs at the
+# model default.
+# Meltwater scavenging efficiency of the mobile impurity snowfall brings (GEMB's
+# `impurity_scavenging_efficiency`). `IMPURITY_SCAVENGING` overrides the model default; a deposition table
+# must be used at the efficiency its rates were fitted at.
+const IMPURITY_SCAVENGING = haskey(ENV, "IMPURITY_SCAVENGING") ? parse(Float64, ENV["IMPURITY_SCAVENGING"]) : nothing
+
+const DEPOSITION_TABLE = let p = get(ENV, "DEPOSITION_TABLE", "")
+    isempty(p) ? nothing : (isfile(p) ? p : error("no deposition table at $p"))
+end
+
+function deposition_rates(path)
+    rates = Dict{String,Vector{Tuple{Int,Float64}}}()
+    lines = collect(eachline(path))
+    head = split(first(lines), ',')
+    it, il, ir = (findfirst(==(c), head) for c in ("tile", "band_lo", "rate_ppmw_d"))
+    (it === nothing || il === nothing || ir === nothing) &&
+        error("deposition table $path needs columns tile, band_lo and rate_ppmw_d")
+    for l in Iterators.drop(lines, 1)
+        f = split(l, ',')
+        r = parse(Float64, f[ir]); (isfinite(r) && r >= 0) || error("deposition table $path: bad rate in $l")
+        push!(get!(rates, String(f[it]), Tuple{Int,Float64}[]), (parse(Int, f[il]), r))
+    end
+    return rates
+end
+const DEPOSITION_RATES = DEPOSITION_TABLE === nothing ? nothing : deposition_rates(DEPOSITION_TABLE)
+
+function tile_deposition_rate(name)
+    DEPOSITION_RATES === nothing && return nothing
+    rows = get(DEPOSITION_RATES, name, nothing)
+    rows === nothing && return nothing
+    return band -> last(rows[argmin([abs(lo - band.lo) for (lo, _) in rows])])
+end
+
 # Which slice of the tile list this process owns, as `TILE_BLOCK` of `TILE_BLOCKS`, 1-based.
 #
 # **Parallelise across processes, not threads.** A GEMB spinup cycle allocates about 100 MiB, and
@@ -302,6 +339,8 @@ function settings_rows()
                     "CLAIM_STALE_HOURS"),
         setting("claim heartbeat", "every $(Dates.value(CLAIM_HEARTBEAT)) min"),
         env_setting("tile limit", TILE_LIMIT == typemax(Int) ? "all" : TILE_LIMIT, "TILE_LIMIT"),
+        env_setting("impurity scavenging", something(IMPURITY_SCAVENGING, "model default"), "IMPURITY_SCAVENGING"),
+        env_setting("deposition table", something(DEPOSITION_TABLE, "none (model default)"), "DEPOSITION_TABLE"),
         env_setting("tiles", isempty(TILE_NAMES) ? "all" : join(TILE_NAMES, ", "), "TILE_NAMES"),
         env_setting("force rebuild of current tiles", FORCE, "FORCE"),
         env_setting("climate cache", CLIMATE_CACHE, "CLIMATE_CACHE"),
@@ -377,6 +416,8 @@ function main()
     claim_dir = joinpath(OUTPUT_DIR, CLAIM_SUBDIR)
     mkpath(claim_dir)
     mp = physics_model_parameters(output_frequency = OUTPUT_FREQUENCY)
+    IMPURITY_SCAVENGING === nothing ||
+        (mp = GEMB_GlacierSims.ConstructionBase.setproperties(mp, (; impurity_scavenging_efficiency = IMPURITY_SCAVENGING)))
 
     @info "GEMB tile sweep" candidates=length(order) of=length(tiles) block="$TILE_BLOCK/$TILE_BLOCKS" time_range=TIME_RANGE output_frequency=OUTPUT_FREQUENCY perturbations="$(length(DELTA_TEMPERATURES))x$(length(PRECIPITATION_SCALINGS))" threads=Threads.nthreads() output=OUTPUT_DIR
 
@@ -463,6 +504,7 @@ function run_tile(i, tile, name, path, mp; token, cache)
     black_carbon = tile_background_black_carbon(tile.core)
     effective = tile_effective_black_carbon(tile.core)
     station = STATION_CORRECTION ? tile_station_correction(tile.core) : nothing
+    deposition = tile_deposition_rate(name)
     albedo = ALBEDO_RECORD === nothing ? nothing :
              band_albedo_assimilation(read_band_albedo_record(ALBEDO_RECORD, tile.name);
                                       longitude = (tile.bounds.lon_min + tile.bounds.lon_max) / 2,
@@ -484,7 +526,8 @@ function run_tile(i, tile, name, path, mp; token, cache)
                                    physics_member = PHYSICS_MEMBER,
                                    precipitation_phase = PRECIPITATION_PHASE,
                                    hold_precipitation_phase = HOLD_PRECIPITATION_PHASE,
-                                   station_correction = station, albedo_observation = albedo)
+                                   station_correction = station, albedo_observation = albedo,
+                                   deposition_rate = deposition)
 
     status = read_glacier_tile_status(path)
     disposition = FORCE ? :rebuild :
@@ -560,7 +603,7 @@ function run_tile(i, tile, name, path, mp; token, cache)
                                 precipitation_phase = PRECIPITATION_PHASE,
                                 hold_precipitation_phase = HOLD_PRECIPITATION_PHASE,
                                 station_correction = station, albedo_observation = albedo,
-                                on_output = profiles,
+                                deposition_rate = deposition, on_output = profiles,
                                 restart = appending ? restart : nothing)
     catch err
         # The record grew by less than one usable step. Not a failure: the file already says everything
