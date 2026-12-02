@@ -1,6 +1,6 @@
 name = "GEMB_GlacierSims"
 uuid = "a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d"
-version = "0.1.8"
+version = "0.1.9"
 authors = ["Alex Gardner"]
 
 [deps]
@@ -40,7 +40,7 @@ ConstructionBase = "1"
 DataFrames = "1.8.2"
 DimensionalData = "0.30"
 Extents = "0.1.6"
-GEMB = "1.19"
+GEMB = "1.23"
 GEMB_ClimateForcing = "0.1.0"
 GeoDataFrames = "0.4.3"
 GeoInterface = "1.6.2"

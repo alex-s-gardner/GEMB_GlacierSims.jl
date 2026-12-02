@@ -251,6 +251,11 @@ neither key) does not compare as current against a run that asks for either.
   perturbation; the observation is the same at every temperature offset and precipitation scaling.
   The record and rule are recorded in the run parameters (`albedo_observation*`), and each band's
   source, donor band, pixel count and number of observed days in its provenance.
+- `deposition_rate = nothing`: a function of a band (a `band_forcing` element) returning its dry
+  impurity deposition rate [ppmw d⁻¹], used as GEMB's `impurity_dry_deposition_rate` for every run of
+  the band, its spinup included; or `nothing` to run every band at `mp.impurity_dry_deposition_rate`.
+  Each band's rate is recorded in its provenance (`dry_deposition_rate`), and the run parameters say
+  that rates were set per band (`impurity_dry_deposition = "per_band"`).
 - `physics_member = nothing`: the [`physics_member`](@ref) this run is, or `nothing`. When given,
   the run parameters name it (`physics_*`), and the tile throws before any GEMB run unless `mp`, the
   band decoupling rule `applied` was resolved with, and the impurity loading are the ones it names.
@@ -298,7 +303,8 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
                            precipitation_phase::Symbol = :jennings2018,
                            hold_precipitation_phase::Bool = precipitation_phase === :jennings2018,
                            station_correction = nothing,
-                           albedo_observation = nothing)
+                           albedo_observation = nothing,
+                           deposition_rate = nothing)
     GEMB_ClimateForcing._check_precipitation_phase(precipitation_phase)
     precipitation_phase === :threshold && hold_precipitation_phase && throw(ArgumentError(
         "hold_precipitation_phase needs precipitation_phase = :jennings2018; the threshold partition " *
@@ -360,6 +366,15 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
         error(_lost_area_message(tile, accounting, lost_area_fraction_maximum))
     end
 
+    if deposition_rate !== nothing
+        bands = map(bands) do b
+            r = Float64(deposition_rate(b))
+            (isfinite(r) && r >= 0) || throw(ArgumentError(
+                "deposition_rate gave band $(b.lo)-$(b.hi) m a rate of $r; it must be finite and ≥ 0 ppmw d-1"))
+            merge(b, (; dry_deposition_rate = r))
+        end
+    end
+
     n_band = length(bands)
     n_dt = length(delta_temperatures)
     n_ps = length(precipitation_scalings)
@@ -372,7 +387,7 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
                                      climatology_n_years = SPINUP_CLIMATOLOGY_N_YEARS,
                                      background_black_carbon, effective_black_carbon,
                                      physics_member, precipitation_phase, hold_precipitation_phase,
-                                     station_correction, albedo_observation)
+                                     station_correction, albedo_observation, deposition_rate)
 
     # Each band's observation on the full record, before a restart trims it: a band keeps its own
     # series however `_runnable_bands` and `_bands_after` reshape the list.
@@ -448,6 +463,8 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
         # column spun up at one ice albedo and then run at another starts from a state the run's own
         # physics would not have produced.
         mp_band = _with_albedo_ice(mp, band.albedo_ice)
+        hasproperty(band, :dry_deposition_rate) && (mp_band = ConstructionBase.setproperties(mp_band,
+            (; impurity_dry_deposition_rate = band.dry_deposition_rate)))
 
         # A saved column is the point of a restart: it carries the spun-up state forward, so the spinup
         # is skipped rather than repeated over a window this forcing may not even contain.
@@ -943,6 +960,7 @@ function _band_provenance(band)
     # The source is its `BARE_ICE_ALBEDO_SOURCES` index, because these become numeric variables.
     prov["bare_ice_albedo"] = Float64(band.albedo_ice)
     prov["bare_ice_albedo_source"] = Float64(bare_ice_albedo_source_code(band.albedo_ice_source))
+    hasproperty(band, :dry_deposition_rate) && (prov["dry_deposition_rate"] = band.dry_deposition_rate)
     if hasproperty(band, :albedo_observation_source)
         prov["albedo_observation_source"] = Float64(findfirst(==(band.albedo_observation_source),
                                                               BAND_ALBEDO_SOURCES) - 1)
@@ -998,7 +1016,8 @@ function tile_run_parameters(mp::ModelParameters, applied::AppliedDownscaling; s
                              background_black_carbon = nothing, effective_black_carbon = nothing,
                              physics_member = nothing, precipitation_phase::Symbol = :jennings2018,
                              hold_precipitation_phase::Bool = precipitation_phase === :jennings2018,
-                             station_correction = nothing, albedo_observation = nothing)
+                             station_correction = nothing, albedo_observation = nothing,
+                             deposition_rate = nothing)
     mp = _with_snow_loading(mp, background_black_carbon, effective_black_carbon)
     physics_member === nothing || _assert_physics_member(physics_member, mp, applied,
                                                          background_black_carbon,
@@ -1042,6 +1061,7 @@ function tile_run_parameters(mp::ModelParameters, applied::AppliedDownscaling; s
         params["forcing_wind_correction"] = string(something(station_correction.wind_group, "none"))
     end
     albedo_observation === nothing || merge!(params, _albedo_observation_parameters(albedo_observation))
+    deposition_rate === nothing || (params["impurity_dry_deposition"] = "per_band")
     for field in propertynames(mp)
         field in GEMB.DERIVED_PARAMETERS && continue
         params["model_" * string(field)] = getproperty(mp, field)

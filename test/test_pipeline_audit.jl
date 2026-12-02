@@ -1001,3 +1001,16 @@ end
     totals = GEMB_GlacierSims._tile_totals(series, [10.0, 30.0])
     @test totals[:precipitation][:, 1, 1] ≈ [168.0 * k * 40 * 1e-6 for k in 1:3]
 end
+
+@testset "pipeline audit: per-band dry deposition" begin
+    # Each band runs at the rate `deposition_rate` gives it, recorded in its provenance and in the run
+    # parameters. Deposition darkens the snow, so the band with the higher rate absorbs more and melts
+    # at least as much as the same band without deposition.
+    rates = Dict(1000 => 0.0, 1100 => 2.0)
+    run = _tiny_tile_run([0.4, 0.4]; deposition_rate = b -> rates[b.lo])
+    @test [p["dry_deposition_rate"] for p in run.band_provenance] == [0.0, 2.0]
+    @test run.parameters["impurity_dry_deposition"] == "per_band"
+    s = run.bands_series
+    @test sum(s[:melt][:, 2, 1, 1]) >= sum(s[:melt][:, 1, 1, 1])
+    @test_throws "must be finite and ≥ 0" _tiny_tile_run([0.4]; deposition_rate = b -> -1.0)
+end
