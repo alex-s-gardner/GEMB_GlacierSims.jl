@@ -145,7 +145,9 @@ densifies more slowly than the steady state GEMB sizes it by, and the fixed-temp
 boundary lies far enough below 10 m not to set the firn temperature there. It is spun up on the `:representative` climatology of
 `spinup_window` (whole calendar years; default the first 30 of the record), to a firn-air-content
 drift below `convergence_drift_fac` m yr⁻¹ over `drift_window` cycles or `simulation_years_maximum`
-simulated years, then run from the start of the forcing to `site.date`.
+simulated years, then run from the start of the forcing to `site.date`. The default tolerance is GEMB's,
+[`GEMB.spinup_drift_fac_per_year`](@ref): a fraction of the column's burial rate, so a slowly buried
+plateau column is held to a tighter drift than a glacier.
 
 Returns `(; site, profile, time, precipitation_scaling, snowfall, spinup, station_correction, wind_correction)`: `profile` is the column on
 the last output time at or before `site.date` (`dz` [m], `density` [kg m⁻³], `temperature` [K],
@@ -173,8 +175,8 @@ function firn_site_run(site::FirnSite, forcing, mp::ModelParameters;
                        glacier_fraction::Real = 0.0,
                        lapse_rate = _DEFAULT_LAPSE_RATE,
                        spinup_window = nothing,
-                       simulation_years_maximum::Real = 1000,
-                       convergence_drift_fac = SPINUP_DRIFT_FAC,
+                       simulation_years_maximum::Real = GEMB.SPINUP_SIMULATION_YEARS_MAXIMUM,
+                       convergence_drift_fac = nothing,
                        drift_window::Int = SPINUP_DRIFT_WINDOW,
                        depth_minimum::Real = firn_site_depth_minimum(site),
                        station_correction::Union{Nothing,Symbol} = nothing,
@@ -226,7 +228,8 @@ function firn_site_run(site::FirnSite, forcing, mp::ModelParameters;
     spun = gemb_spinup(initial, cf_spinup, mp; simulation_years_maximum, drift_window,
                        convergence_delta_density = nothing,
                        convergence_drift_density = _spinup_drift_tolerance(
-                           initial, cf_spinup, mp, convergence_drift_fac))
+                           initial, cf_spinup, mp,
+                           something(convergence_drift_fac, GEMB.spinup_drift_fac_per_year(cf_spinup, mp))))
 
     mp_run = ConstructionBase.setproperties(mp, (; output_frequency = :monthly))
     output = gemb(spun, initialize_forcing(adjusted), mp_run)
