@@ -252,7 +252,7 @@ function debris_rows(path)
     rows = Dict{String,Dict{Int,NamedTuple}}()
     lines = collect(eachline(path))
     head = split(first(lines), ',')
-    col(c) = something(findfirst(==(c), head), error("debris table $path has no column $c"))
+    col(c) = (i = findfirst(==(c), head); i === nothing ? error("debris table $path has no column $c") : i)
     it, il, i_f, ih, ia, ic, ip = col.(("tile", "band_lo", "debris_fraction", "debris_thickness_eff",
         "albedo_debris_jja", "albedo_clean_jja", "n_debris_modis_pixels"))
     for l in Iterators.drop(lines, 1)
