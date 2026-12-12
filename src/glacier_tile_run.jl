@@ -256,6 +256,20 @@ neither key) does not compare as current against a run that asks for either.
   the band, its spinup included; or `nothing` to run every band at `mp.impurity_dry_deposition_rate`.
   Each band's rate is recorded in its provenance (`dry_deposition_rate`), and the run parameters say
   that rates were set per band (`impurity_dry_deposition = "per_band"`).
+- `debris = nothing`: a function of a band returning `(; fraction, thickness, albedo, albedo_clean)`,
+  the band's debris-covered area fraction, the effective thickness of that debris [m], the albedo of
+  its surface and the bare-ice albedo of the band's debris-free ice (`NaN` to keep the band's
+  `albedo_ice`, which then also stands for the debris-free ice); or `nothing` for debris-free bands.
+  A finite `albedo_clean` replaces the band's `albedo_ice` in the clean column, clamped into
+  `GEMB_ALBEDO_ICE_RANGE`, since an albedo observed over the whole band darkens with its debris. A band with `fraction > 0` runs a second column,
+  GEMB's `lower_boundary = :debris` at that thickness and albedo with its ice at depth held at
+  273.15 K or the band's mean air temperature, whichever is lower, beside the clean-ice column, and
+  every series of the band is the area-weighted mean `(1 - fraction)·clean + fraction·debris`. The
+  debris column is spun up on the same climatology as the clean one. Its snow uses the clean
+  column's snow parameters. Each band's fraction, thickness and debris albedo are in its provenance
+  (`debris_fraction`, `debris_thickness`, `debris_albedo`; `bare_ice_albedo` is the clean column's),
+  and the run parameters say that debris was set per band
+  (`debris = "per_band"`). Restarts are refused: the debris columns are not saved.
 - `physics_member = nothing`: the [`physics_member`](@ref) this run is, or `nothing`. When given,
   the run parameters name it (`physics_*`), and the tile throws before any GEMB run unless `mp`, the
   band decoupling rule `applied` was resolved with, and the impurity loading are the ones it names.
@@ -304,7 +318,8 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
                            hold_precipitation_phase::Bool = precipitation_phase === :jennings2018,
                            station_correction = nothing,
                            albedo_observation = nothing,
-                           deposition_rate = nothing)
+                           deposition_rate = nothing,
+                           debris = nothing)
     GEMB_ClimateForcing._check_precipitation_phase(precipitation_phase)
     precipitation_phase === :threshold && hold_precipitation_phase && throw(ArgumentError(
         "hold_precipitation_phase needs precipitation_phase = :jennings2018; the threshold partition " *
@@ -375,6 +390,27 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
         end
     end
 
+    if debris !== nothing
+        restart === nothing || throw(ArgumentError(
+            "a tile run with debris columns cannot restart: their profiles are not saved"))
+        bands = map(bands) do b
+            d = debris(b)
+            f = Float64(d.fraction)
+            0 <= f < 1 || throw(ArgumentError(
+                "debris gave band $(b.lo)-$(b.hi) m a fraction of $f; it must be in [0, 1)"))
+            f == 0 && return merge(b, (; debris_fraction = 0.0, debris_thickness = 0.0,
+                                       debris_albedo = NaN))
+            ac = Float64(d.albedo_clean)
+            isfinite(ac) && (b = merge(b, (; albedo_ice = clamp(ac, GEMB_ALBEDO_ICE_RANGE...))))
+            h = Float64(d.thickness); a = Float64(d.albedo)
+            (isfinite(h) && h > 0) || throw(ArgumentError(
+                "debris gave band $(b.lo)-$(b.hi) m a fraction of $f but a thickness of $h m"))
+            (isfinite(a) && 0 < a < 1) || throw(ArgumentError(
+                "debris gave band $(b.lo)-$(b.hi) m an albedo of $a"))
+            merge(b, (; debris_fraction = f, debris_thickness = h, debris_albedo = a))
+        end
+    end
+
     n_band = length(bands)
     n_dt = length(delta_temperatures)
     n_ps = length(precipitation_scalings)
@@ -387,7 +423,8 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
                                      climatology_n_years = SPINUP_CLIMATOLOGY_N_YEARS,
                                      background_black_carbon, effective_black_carbon,
                                      physics_member, precipitation_phase, hold_precipitation_phase,
-                                     station_correction, albedo_observation, deposition_rate)
+                                     station_correction, albedo_observation, deposition_rate,
+                                     debris)
 
     # Each band's observation on the full record, before a restart trims it: a band keeps its own
     # series however `_runnable_bands` and `_bands_after` reshape the list.
@@ -489,6 +526,9 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
                                       initial, cf_spinup, mp_band, convergence_drift_fac))
         end
         output = gemb(profile, cf, mp_band)
+        debris_series = hasproperty(band, :debris_fraction) && band.debris_fraction > 0 ?
+                        _debris_column_series(band, cf, mp_band, window; simulation_years_maximum) :
+                        nothing
 
         if length(dims(output, Ti)) == 0
             @warn "GEMB produced no output for this run; dropping band" band=band.center delta pscale
@@ -521,6 +561,14 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
                 throw(ErrorException("GEMB output has no `$(v)` layer; this GEMB does not count " *
                                      "the wet cells its thermal solve freezes"))
             series[v] = Vector{Float64}(output[v])
+        end
+        if debris_series !== nothing
+            debris_series.time == collect(dims(output, Ti)) || throw(ErrorException(
+                "the debris column of band $(band.center) m has a different output time axis"))
+            f = band.debris_fraction
+            for (v, values) in series
+                values .= (1 - f) .* values .+ f .* debris_series.series[v]
+            end
         end
 
         return (; i_band, i_dt, i_ps,
@@ -943,6 +991,81 @@ function _tile_totals(bands_series, band_areas)
     return totals
 end
 
+# The model parameters of the debris column of `band`: `mp_band`, which carries the band's snow
+# physics, with GEMB's debris lower boundary at the band's debris thickness and albedo, the snow-free
+# surface on that albedo and the debris emissivity and roughness, and the ice at depth at 273.15 K or
+# the band's mean air temperature, whichever is lower.
+function _debris_model_parameters(band, mp_band::ModelParameters, cf)
+    return ConstructionBase.setproperties(mp_band,
+        (; lower_boundary = :debris, debris_thickness = band.debris_thickness,
+           ground_albedo = band.debris_albedo, ground_emissivity = DEBRIS_EMISSIVITY,
+           ground_roughness = DEBRIS_ROUGHNESS,
+           ground_temperature_deep = min(GEMB.CtoK, cf.temperature_air_mean)))
+end
+
+# Surface emissivity and aerodynamic roughness [m] of supraglacial debris: the medians of the
+# debris-property compilation of Groeneveld et al. (2025, Earth Syst. Sci. Data 17), as the debris
+# energy-balance models of the debris-cover intercomparison use them.
+const DEBRIS_EMISSIVITY = 0.94
+const DEBRIS_ROUGHNESS = 0.016
+
+"""
+    _debris_column_series(band, cf, mp_band, window; simulation_years_maximum)
+        -> (; time, series)
+
+The series a tile run keeps for one band (the keys of `run_one`'s `series`), from the debris column
+of `band` under the forcing `cf`, spun up on the same climatology window as the clean column.
+
+The column holds no firn and its debris and resolved ice keep their thickness, so its height change
+is the snow-depth change less the cumulative replacing ice (`-cumsum(ice_flux)`), its mass term the
+surface mass balance over the glacier (`precipitation + evaporation_condensation −
+evaporation_condensation_ground + blowing_snow − runoff`) over `density_ice`, its water term minus
+the change in liquid held in the snow, its firn term the change in the snow's air relative to ice,
+and its residual what those leave of the height change. `refreeze_thermal` and its count are zero:
+GEMB's ground path does not count them separately.
+"""
+function _debris_column_series(band, cf, mp_band::ModelParameters, window;
+                               simulation_years_maximum)
+    mp_d = _debris_model_parameters(band, mp_band, cf)
+    cf_spinup = _spinup_climatology(cf, window, mp_d)
+    profile = gemb_spinup(initialize_profile(mp_d, cf_spinup), cf_spinup, mp_d;
+                          simulation_years_maximum)
+    output = gemb(profile, cf, mp_d)
+    n = length(dims(output, Ti))
+    layer(v) = haskey(output, v) ? Vector{Float64}(output[v]) : zeros(Float64, n)
+    series = Dict{Symbol,Vector{Float64}}()
+    for v in TILE_MASS_VARIABLES
+        series[v] = layer(v)
+    end
+    ρi = mp_d.density_ice
+    snow_state(p, i) = begin
+        mat = view(parent(p[:material]), :, i); dz = view(parent(p[:dz]), :, i)
+        ρ = view(parent(p[:density]), :, i); w = view(parent(p[:water]), :, i)
+        s = mat .== GEMB.MATERIAL_SNOW
+        (sum(dz[s]; init = 0.0), sum(w[s]; init = 0.0),
+         sum(dz[s] .* (ρi .- min.(ρ[s], ρi)); init = 0.0) / ρi)
+    end
+    depth0, water0, air0 = snow_state(profile, 1)
+    st = [snow_state(output, i) for i in 1:n]
+    depth = first.(st); water = getindex.(st, 2); air = last.(st)
+    smb = layer(:precipitation) .+ layer(:evaporation_condensation) .-
+          layer(:evaporation_condensation_ground) .+ layer(:blowing_snow) .- layer(:runoff)
+    total = (depth .- depth0) .- cumsum(layer(:ice_flux))
+    mass = cumsum(smb) ./ ρi
+    liquid = -(water .- water0) ./ ρi
+    firn = air .- air0
+    series[:dh] = total
+    series[:dh_mass] = mass
+    series[:dh_water] = liquid
+    series[:dh_firn] = firn
+    series[:dh_residual] = total .- mass .- liquid .- firn
+    series[:firn_air_content] = firn .+ air0
+    for v in TILE_DIAGNOSTIC_VARIABLES
+        series[v] = zeros(Float64, n)
+    end
+    return (; time = collect(dims(output, Ti)), series)
+end
+
 # What a band's forcing recorded about the parameters applied to it, as the attributes a reader needs to
 # judge it without re-deriving. The keys are the band forcing's own, so the writer and the aggregation
 # cannot drift about their names.
@@ -961,6 +1084,11 @@ function _band_provenance(band)
     prov["bare_ice_albedo"] = Float64(band.albedo_ice)
     prov["bare_ice_albedo_source"] = Float64(bare_ice_albedo_source_code(band.albedo_ice_source))
     hasproperty(band, :dry_deposition_rate) && (prov["dry_deposition_rate"] = band.dry_deposition_rate)
+    if hasproperty(band, :debris_fraction)
+        prov["debris_fraction"] = band.debris_fraction
+        prov["debris_thickness"] = band.debris_thickness
+        prov["debris_albedo"] = band.debris_albedo
+    end
     if hasproperty(band, :albedo_observation_source)
         prov["albedo_observation_source"] = Float64(findfirst(==(band.albedo_observation_source),
                                                               BAND_ALBEDO_SOURCES) - 1)
@@ -1017,7 +1145,7 @@ function tile_run_parameters(mp::ModelParameters, applied::AppliedDownscaling; s
                              physics_member = nothing, precipitation_phase::Symbol = :jennings2018,
                              hold_precipitation_phase::Bool = precipitation_phase === :jennings2018,
                              station_correction = nothing, albedo_observation = nothing,
-                             deposition_rate = nothing)
+                             deposition_rate = nothing, debris = nothing)
     mp = _with_snow_loading(mp, background_black_carbon, effective_black_carbon)
     physics_member === nothing || _assert_physics_member(physics_member, mp, applied,
                                                          background_black_carbon,
@@ -1062,6 +1190,7 @@ function tile_run_parameters(mp::ModelParameters, applied::AppliedDownscaling; s
     end
     albedo_observation === nothing || merge!(params, _albedo_observation_parameters(albedo_observation))
     deposition_rate === nothing || (params["impurity_dry_deposition"] = "per_band")
+    debris === nothing || (params["debris"] = "per_band")
     for field in propertynames(mp)
         field in GEMB.DERIVED_PARAMETERS && continue
         params["model_" * string(field)] = getproperty(mp, field)

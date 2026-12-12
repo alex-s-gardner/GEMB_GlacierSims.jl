@@ -1014,3 +1014,29 @@ end
     @test sum(s[:melt][:, 2, 1, 1]) >= sum(s[:melt][:, 1, 1, 1])
     @test_throws "must be finite and ≥ 0" _tiny_tile_run([0.4]; deposition_rate = b -> -1.0)
 end
+
+@testset "pipeline audit: debris bands blend a debris column" begin
+    # The upper band is half debris-covered under 0.3 m of debris; the lower band is clean. The
+    # clean band matches the run without debris exactly, the debris band melts less, its height
+    # budget closes, and every series is the area-weighted mean of the two columns.
+    cover = Dict(1000 => (; fraction = 0.0, thickness = NaN, albedo = NaN, albedo_clean = NaN),
+                 1100 => (; fraction = 0.5, thickness = 0.3, albedo = 0.15, albedo_clean = NaN))
+    run = _tiny_tile_run([0.4, 0.4]; debris = b -> cover[b.lo])
+    clean = _tiny_tile_run([0.4, 0.4])
+    s = run.bands_series; c = clean.bands_series
+    @test s[:melt][:, 1, 1, 1] == c[:melt][:, 1, 1, 1]
+    @test s[:dh][:, 1, 1, 1] == c[:dh][:, 1, 1, 1]
+    @test sum(s[:melt][:, 2, 1, 1]) < sum(c[:melt][:, 2, 1, 1])
+    @test s[:dh][end, 2, 1, 1] > c[:dh][end, 2, 1, 1]
+    @test s[:dh] ≈ s[:dh_mass] .+ s[:dh_water] .+ s[:dh_firn] .+ s[:dh_residual] atol = 1e-12
+    @test maximum(abs, s[:dh_residual]) < 1e-6
+    @test [p["debris_fraction"] for p in run.band_provenance] == [0.0, 0.5]
+    @test run.band_provenance[2]["debris_thickness"] == 0.3
+    @test run.parameters["debris"] == "per_band"
+    # A finite clean-ice albedo replaces the band's in the clean column.
+    bright = _tiny_tile_run([0.4]; debris = b -> (; fraction = 0.0, thickness = NaN, albedo = NaN,
+                                                   albedo_clean = NaN))
+    @test bright.bands_series[:melt] == _tiny_tile_run([0.4]).bands_series[:melt]
+    @test_throws "but a thickness of NaN m" _tiny_tile_run([0.4]; debris = b ->
+        (; fraction = 0.2, thickness = NaN, albedo = 0.15, albedo_clean = NaN))
+end
