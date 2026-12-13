@@ -264,7 +264,10 @@ neither key) does not compare as current against a run that asks for either.
   `GEMB_ALBEDO_ICE_RANGE`, since an albedo observed over the whole band darkens with its debris. A band with `fraction > 0` runs a second column,
   GEMB's `lower_boundary = :debris` at that thickness and albedo with its ice at depth held at
   273.15 K or the band's mean air temperature, whichever is lower, beside the clean-ice column, and
-  every series of the band is the area-weighted mean `(1 - fraction)·clean + fraction·debris`. The
+  every series of the band is the area-weighted mean `(1 - fraction)·clean + fraction·debris`. A run
+  whose clean column spins up to a positive surface mass balance is accumulation area, where debris
+  is buried, and runs without the debris column; each run's applied fraction, the band's or 0, is
+  the per-run provenance `debris_fraction_applied`. The
   debris column is spun up on the same climatology as the clean one. Its snow uses the clean
   column's snow parameters. Each band's fraction, thickness and debris albedo are in its provenance
   (`debris_fraction`, `debris_thickness`, `debris_albedo`; `bare_ice_albedo` is the clean column's),
@@ -526,7 +529,12 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
                                       initial, cf_spinup, mp_band, convergence_drift_fac))
         end
         output = gemb(profile, cf, mp_band)
-        debris_series = hasproperty(band, :debris_fraction) && band.debris_fraction > 0 ?
+        # Debris insulates only where the clean column loses its snow each year. Where its spin-up
+        # surface mass balance is positive the band is accumulation area, debris there is buried in
+        # firn and carried into the ice, and the band runs as clean ice.
+        debris_active = hasproperty(band, :debris_fraction) && band.debris_fraction > 0 &&
+                        !_accumulation_area(profile)
+        debris_series = debris_active ?
                         _debris_column_series(band, cf, mp_band, window; simulation_years_maximum) :
                         nothing
 
@@ -571,12 +579,15 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
             end
         end
 
+        provenance = _stack_provenance(output)
+        hasproperty(band, :debris_fraction) &&
+            (provenance["debris_fraction_applied"] = debris_active ? band.debris_fraction : 0.0)
         return (; i_band, i_dt, i_ps,
                 time = collect(dims(output, Ti)),
                 series,
                 base_at_ice_density = column_reaches_ice_density(output),
                 profile = gemb_profile(output),
-                provenance = _stack_provenance(output))
+                provenance)
     end
 
     if threaded && Threads.nthreads() > 1 && length(tasks) > 1
@@ -989,6 +1000,16 @@ function _tile_totals(bands_series, band_areas)
                   totals[:evaporation_condensation] .+ totals[:blowing_snow]
 
     return totals
+end
+
+# Whether the spun-up clean column `profile` is accumulation area: a positive surface mass balance
+# over its final spin-up cycle (GEMB's `spinup_smb_rate`). A profile without that record counts as
+# ablation area.
+function _accumulation_area(profile)
+    meta = DimensionalData.metadata(profile)
+    r = meta isa NamedTuple ? get(meta, :spinup_smb_rate, NaN) :
+        meta isa AbstractDict ? get(meta, :spinup_smb_rate, get(meta, "spinup_smb_rate", NaN)) : NaN
+    return r isa Real && isfinite(r) && r > 0
 end
 
 # The model parameters of the debris column of `band`: `mp_band`, which carries the band's snow

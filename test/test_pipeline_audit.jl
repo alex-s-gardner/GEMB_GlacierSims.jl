@@ -1039,4 +1039,12 @@ end
     @test bright.bands_series[:melt] == _tiny_tile_run([0.4]).bands_series[:melt]
     @test_throws "but a thickness of NaN m" _tiny_tile_run([0.4]; debris = b ->
         (; fraction = 0.2, thickness = NaN, albedo = 0.15, albedo_clean = NaN))
+    @test run.run_provenance["debris_fraction_applied"][:, 1, 1] == [0.0, 0.5]
+    # In accumulation area (cold, dark, snowing) the debris is buried: the band runs as clean ice.
+    cold = _tiny_band_forcing(; temperature = 258.15, shortwave = 50.0, precipitation = 0.5,
+                              longwave = 0.97 * 5.670374419e-8 * 258.15^4)
+    half = b -> (; fraction = 0.5, thickness = 0.3, albedo = 0.15, albedo_clean = NaN)
+    buried = _tiny_tile_run([0.4]; forcing = cold, debris = half)
+    @test buried.run_provenance["debris_fraction_applied"][1, 1, 1] == 0.0
+    @test buried.bands_series[:dh] == _tiny_tile_run([0.4]; forcing = cold).bands_series[:dh]
 end
