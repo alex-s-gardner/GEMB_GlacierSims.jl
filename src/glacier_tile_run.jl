@@ -396,8 +396,8 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
         bands = map(bands) do b
             d = debris(b)
             f = Float64(d.fraction)
-            0 <= f < 1 || throw(ArgumentError(
-                "debris gave band $(b.lo)-$(b.hi) m a fraction of $f; it must be in [0, 1)"))
+            0 <= f <= 1 || throw(ArgumentError(
+                "debris gave band $(b.lo)-$(b.hi) m a fraction of $f; it must be in [0, 1]"))
             f == 0 && return merge(b, (; debris_fraction = 0.0, debris_thickness = 0.0,
                                        debris_albedo = NaN))
             ac = Float64(d.albedo_clean)
