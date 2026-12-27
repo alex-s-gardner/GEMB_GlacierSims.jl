@@ -673,6 +673,7 @@ function _band_provenance_units(key::AbstractString)
     endswith(key, "_area") && return "km2"
     endswith(key, "_km") && return "km"
     key == "dry_deposition_rate" && return "ppmw d-1"
+    key == "debris_thickness" && return "m"
     return "1"
 end
 

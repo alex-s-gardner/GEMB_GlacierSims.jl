@@ -235,6 +235,49 @@ function tile_deposition_rate(name)
     return band -> last(rows[argmin([abs(lo - band.lo) for (lo, _) in rows])])
 end
 
+# Debris cover per band, read from a CSV with columns `tile`, `band_lo`, `debris_fraction`,
+# `debris_thickness_eff` [m], `albedo_debris_jja`, `albedo_clean_jja` and `n_debris_modis_pixels`, one row per tile and
+# 100 m band, named by `DEBRIS_TABLE`. A band missing from the table, or with a fraction below
+# `DEBRIS_FRACTION_MIN`, is debris-free; a band with debris but no thickness is an error. A debris
+# albedo resting on fewer than `DEBRIS_ALBEDO_PIXELS_MIN` MODIS pixels is replaced by
+# `DEBRIS_ALBEDO_DEFAULT`, the median over the test tiles' well-observed debris bands.
+const DEBRIS_TABLE = let p = get(ENV, "DEBRIS_TABLE", "")
+    isempty(p) ? nothing : (isfile(p) ? p : error("no debris table at $p"))
+end
+const DEBRIS_FRACTION_MIN = 0.01
+const DEBRIS_ALBEDO_PIXELS_MIN = 10
+const DEBRIS_ALBEDO_DEFAULT = 0.19
+
+const NO_DEBRIS = (; fraction = 0.0, thickness = NaN, albedo = NaN, albedo_clean = NaN)
+
+function debris_rows(path)
+    rows = Dict{String,Dict{Int,typeof(NO_DEBRIS)}}()
+    lines = collect(eachline(path))
+    head = split(first(lines), ',')
+    col(c) = (i = findfirst(==(c), head); i === nothing ? error("debris table $path has no column $c") : i)
+    it, il, i_f, ih, ia, ic, ip = col.(("tile", "band_lo", "debris_fraction", "debris_thickness_eff",
+        "albedo_debris_jja", "albedo_clean_jja", "n_debris_modis_pixels"))
+    for l in Iterators.drop(lines, 1)
+        x = split(l, ',')
+        f = parse(Float64, x[i_f])
+        f < DEBRIS_FRACTION_MIN && continue
+        h = parse(Float64, x[ih])
+        isfinite(h) || error("debris table $path: band with debris fraction $f but no thickness: $l")
+        a = parse(Int, x[ip]) >= DEBRIS_ALBEDO_PIXELS_MIN ? parse(Float64, x[ia]) : DEBRIS_ALBEDO_DEFAULT
+        isfinite(a) || (a = DEBRIS_ALBEDO_DEFAULT)
+        get!(rows, String(x[it]), Dict{Int,typeof(NO_DEBRIS)}())[parse(Int, x[il])] =
+            (; fraction = f, thickness = h, albedo = a, albedo_clean = parse(Float64, x[ic]))
+    end
+    return rows
+end
+const DEBRIS_ROWS = DEBRIS_TABLE === nothing ? nothing : debris_rows(DEBRIS_TABLE)
+
+function tile_debris(name)
+    DEBRIS_ROWS === nothing && return nothing
+    rows = get(DEBRIS_ROWS, name, Dict{Int,typeof(NO_DEBRIS)}())
+    return band -> get(rows, round(Int, band.lo), NO_DEBRIS)
+end
+
 # Which slice of the tile list this process owns, as `TILE_BLOCK` of `TILE_BLOCKS`, 1-based.
 #
 # **Parallelise across processes, not threads.** A GEMB spinup cycle allocates about 100 MiB, and
@@ -505,6 +548,7 @@ function run_tile(i, tile, name, path, mp; token, cache)
     effective = tile_effective_black_carbon(tile.core)
     station = STATION_CORRECTION ? tile_station_correction(tile.core) : nothing
     deposition = tile_deposition_rate(name)
+    debris = tile_debris(replace(String(name), r"\.nc$" => ""))
     albedo = ALBEDO_RECORD === nothing ? nothing :
              band_albedo_assimilation(read_band_albedo_record(ALBEDO_RECORD, tile.name);
                                       longitude = (tile.bounds.lon_min + tile.bounds.lon_max) / 2,
@@ -527,7 +571,7 @@ function run_tile(i, tile, name, path, mp; token, cache)
                                    precipitation_phase = PRECIPITATION_PHASE,
                                    hold_precipitation_phase = HOLD_PRECIPITATION_PHASE,
                                    station_correction = station, albedo_observation = albedo,
-                                   deposition_rate = deposition)
+                                   deposition_rate = deposition, debris)
 
     status = read_glacier_tile_status(path)
     disposition = FORCE ? :rebuild :
@@ -603,7 +647,7 @@ function run_tile(i, tile, name, path, mp; token, cache)
                                 precipitation_phase = PRECIPITATION_PHASE,
                                 hold_precipitation_phase = HOLD_PRECIPITATION_PHASE,
                                 station_correction = station, albedo_observation = albedo,
-                                deposition_rate = deposition, on_output = profiles,
+                                deposition_rate = deposition, debris, on_output = profiles,
                                 restart = appending ? restart : nothing)
     catch err
         # The record grew by less than one usable step. Not a failure: the file already says everything
