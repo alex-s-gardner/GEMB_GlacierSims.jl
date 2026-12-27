@@ -590,8 +590,10 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
                 provenance)
     end
 
+    # Dynamic scheduling: task costs differ by orders of magnitude between bands, and a static split
+    # can leave one thread holding the longest.
     if threaded && Threads.nthreads() > 1 && length(tasks) > 1
-        Threads.@threads for t in eachindex(tasks)
+        Threads.@threads :dynamic for t in eachindex(tasks)
             results[t] = run_one(t)
         end
     else
@@ -1003,13 +1005,13 @@ function _tile_totals(bands_series, band_areas)
 end
 
 # Whether the spun-up clean column `profile` is accumulation area: a positive surface mass balance
-# over its final spin-up cycle (GEMB's `spinup_smb_rate`). A profile without that record counts as
-# ablation area.
+# over its final spin-up cycle (GEMB's `spinup_smb_rate` provenance). Every `gemb_spinup` profile
+# carries it, so its absence is an error rather than a default.
 function _accumulation_area(profile)
-    meta = DimensionalData.metadata(profile)
-    r = meta isa NamedTuple ? get(meta, :spinup_smb_rate, NaN) :
-        meta isa AbstractDict ? get(meta, :spinup_smb_rate, get(meta, "spinup_smb_rate", NaN)) : NaN
-    return r isa Real && isfinite(r) && r > 0
+    r = get(_stack_provenance(profile), "spinup_smb_rate", nothing)
+    (r isa Real && isfinite(r)) || error("the spun-up profile has no finite spinup_smb_rate (got $(repr(r))), " *
+                                         "so its band cannot be classed as accumulation or ablation area")
+    return r > 0
 end
 
 # The model parameters of the debris column of `band`: `mp_band`, which carries the band's snow

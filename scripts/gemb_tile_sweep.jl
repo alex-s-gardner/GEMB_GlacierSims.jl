@@ -236,7 +236,7 @@ function tile_deposition_rate(name)
 end
 
 # Debris cover per band, read from a CSV with columns `tile`, `band_lo`, `debris_fraction`,
-# `debris_thickness_eff` [m], `albedo_debris_jja` and `albedo_clean_jja`, one row per tile and
+# `debris_thickness_eff` [m], `albedo_debris_jja`, `albedo_clean_jja` and `n_debris_modis_pixels`, one row per tile and
 # 100 m band, named by `DEBRIS_TABLE`. A band missing from the table, or with a fraction below
 # `DEBRIS_FRACTION_MIN`, is debris-free; a band with debris but no thickness is an error. A debris
 # albedo resting on fewer than `DEBRIS_ALBEDO_PIXELS_MIN` MODIS pixels is replaced by
@@ -248,8 +248,10 @@ const DEBRIS_FRACTION_MIN = 0.01
 const DEBRIS_ALBEDO_PIXELS_MIN = 10
 const DEBRIS_ALBEDO_DEFAULT = 0.19
 
+const NO_DEBRIS = (; fraction = 0.0, thickness = NaN, albedo = NaN, albedo_clean = NaN)
+
 function debris_rows(path)
-    rows = Dict{String,Dict{Int,NamedTuple}}()
+    rows = Dict{String,Dict{Int,typeof(NO_DEBRIS)}}()
     lines = collect(eachline(path))
     head = split(first(lines), ',')
     col(c) = (i = findfirst(==(c), head); i === nothing ? error("debris table $path has no column $c") : i)
@@ -263,17 +265,16 @@ function debris_rows(path)
         isfinite(h) || error("debris table $path: band with debris fraction $f but no thickness: $l")
         a = parse(Int, x[ip]) >= DEBRIS_ALBEDO_PIXELS_MIN ? parse(Float64, x[ia]) : DEBRIS_ALBEDO_DEFAULT
         isfinite(a) || (a = DEBRIS_ALBEDO_DEFAULT)
-        get!(rows, String(x[it]), Dict{Int,NamedTuple}())[parse(Int, x[il])] =
+        get!(rows, String(x[it]), Dict{Int,typeof(NO_DEBRIS)}())[parse(Int, x[il])] =
             (; fraction = f, thickness = h, albedo = a, albedo_clean = parse(Float64, x[ic]))
     end
     return rows
 end
 const DEBRIS_ROWS = DEBRIS_TABLE === nothing ? nothing : debris_rows(DEBRIS_TABLE)
-const NO_DEBRIS = (; fraction = 0.0, thickness = NaN, albedo = NaN, albedo_clean = NaN)
 
 function tile_debris(name)
     DEBRIS_ROWS === nothing && return nothing
-    rows = get(DEBRIS_ROWS, name, Dict{Int,NamedTuple}())
+    rows = get(DEBRIS_ROWS, name, Dict{Int,typeof(NO_DEBRIS)}())
     return band -> get(rows, round(Int, band.lo), NO_DEBRIS)
 end
 
