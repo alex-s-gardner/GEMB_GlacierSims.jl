@@ -197,6 +197,9 @@ neither key) does not compare as current against a run that asks for either.
   `drift_window` samples and will not exit by abstention, so that is also the minimum cycle count. The
   default is sized for mountain-glacier firn; a dry ice-sheet plateau relaxes more slowly and changes by
   centimetres per year, and needs 1e-4 or tighter with `simulation_years_maximum` raised to match.
+- `base_temperature_tolerance = nothing`: under GEMB's zero-flux spin-up base, the largest residual [K]
+  between the base temperature and the cycle-mean temperature above it that a converged spin-up may
+  carry; `nothing` keeps GEMB's default, and `Inf` leaves the FAC drift as the only exit test.
 - `threaded = true`: run the (band × delta × scaling) simulations on all available threads. Each is
   independent, and the area-weighted reduction happens afterwards in a fixed index order, so the
   threaded result is identical to the serial one including bit-for-bit totals.
@@ -305,6 +308,7 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
                            simulation_years_maximum::Real = 1000,
                            convergence_drift_fac = SPINUP_DRIFT_FAC,
                            drift_window::Int = SPINUP_DRIFT_WINDOW,
+                           base_temperature_tolerance = nothing,
                            threaded::Bool = true,
                            donor_max_distance_km = nothing,
                            validation_grid = nothing,
@@ -421,7 +425,8 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
     window = spinup_window === nothing ?
              _default_spinup_window(first(bands).forcing) : spinup_window
     parameters = tile_run_parameters(mp, applied; spinup_window = window, simulation_years_maximum,
-                                     convergence_drift_fac, drift_window, donor_max_distance_km,
+                                     convergence_drift_fac, drift_window, base_temperature_tolerance,
+                                     donor_max_distance_km,
                                      climatology_method = SPINUP_CLIMATOLOGY_METHOD,
                                      climatology_n_years = SPINUP_CLIMATOLOGY_N_YEARS,
                                      background_black_carbon, effective_black_carbon,
@@ -526,7 +531,8 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
             profile = gemb_spinup(initial, cf_spinup, mp_band; simulation_years_maximum, drift_window,
                                   convergence_delta_density = nothing,
                                   convergence_drift_density = _spinup_drift_tolerance(
-                                      initial, cf_spinup, mp_band, convergence_drift_fac))
+                                      initial, cf_spinup, mp_band, convergence_drift_fac),
+                                  _base_tolerance_kw(base_temperature_tolerance)...)
         end
         output = gemb(profile, cf, mp_band)
         # Debris insulates only where the clean column loses its snow each year. Where its spin-up
@@ -1004,6 +1010,10 @@ function _tile_totals(bands_series, band_areas)
     return totals
 end
 
+# `gemb_spinup`'s `base_temperature_tolerance` [K] when one is given, else nothing, so GEMB's default stands.
+# `Inf` keeps the zero-flux base adapting every cycle but drops it as an exit criterion.
+_base_tolerance_kw(tol) = tol === nothing ? (;) : (; base_temperature_tolerance = Float64(tol))
+
 # Whether the spun-up clean column `profile` is accumulation area: a positive surface mass balance
 # over its final spin-up cycle (GEMB's `spinup_smb_rate` provenance). Every `gemb_spinup` profile
 # carries it, so its absence is an error rather than a default.
@@ -1162,7 +1172,8 @@ they share) are recorded as `physics_precipitation_phase` and `physics_precipita
 """
 function tile_run_parameters(mp::ModelParameters, applied::AppliedDownscaling; spinup_window,
                              simulation_years_maximum = nothing, convergence_drift_fac = nothing,
-                             drift_window = nothing, donor_max_distance_km = nothing,
+                             drift_window = nothing, base_temperature_tolerance = nothing,
+                             donor_max_distance_km = nothing,
                              climatology_method = nothing, climatology_n_years = nothing,
                              background_black_carbon = nothing, effective_black_carbon = nothing,
                              physics_member = nothing, precipitation_phase::Symbol = :jennings2018,
@@ -1183,6 +1194,8 @@ function tile_run_parameters(mp::ModelParameters, applied::AppliedDownscaling; s
     convergence_drift_fac === nothing ||
         (params["spinup_convergence_drift_fac"] = Float64(convergence_drift_fac))
     drift_window === nothing || (params["spinup_drift_window"] = drift_window)
+    base_temperature_tolerance === nothing ||
+        (params["spinup_base_temperature_tolerance"] = Float64(base_temperature_tolerance))
     # How the cycle was built from that window. `:average` and `:representative` produce columns
     # equilibrated to different climates — averaging removes most of the melt — so this is a setting and
     # not provenance, and a run that changes it must not compare as current against one that did not.

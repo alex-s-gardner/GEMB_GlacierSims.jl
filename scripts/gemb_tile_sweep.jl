@@ -117,7 +117,12 @@ const SPINUP_SIMULATION_YEARS_MAXIMUM =
 # Spinup exits when the FAC trend flattens; see `SPINUP_DRIFT_FAC` in `glacier_run.jl`, including why this
 # value is too loose for an ice-sheet plateau. Stated per **year** and scaled to the cycle by
 # `_spinup_drift_tolerance`, so 1e-2 is 1 cm of firn air per year whatever the cycle length.
-const SPINUP_DRIFT_FAC = 1e-2
+const SPINUP_DRIFT_FAC = parse(Float64, get(ENV, "SPINUP_DRIFT_FAC", "1e-2"))
+# Under GEMB's zero-flux spin-up base, the largest base-temperature residual [K] a converged spin-up may
+# carry (`gemb_spinup`'s `base_temperature_tolerance`). Unset keeps GEMB's default; `Inf` makes the FAC
+# drift the only exit test.
+const SPINUP_BASE_TEMPERATURE_TOLERANCE = haskey(ENV, "SPINUP_BASE_TEMPERATURE_TOLERANCE") ?
+    parse(Float64, ENV["SPINUP_BASE_TEMPERATURE_TOLERANCE"]) : nothing
 
 # The climatology the spinup repeats, fixed rather than derived from the run window. Fixing it is what
 # makes an appended update defensible: were it tied to the record, extending the record would change the
@@ -358,7 +363,10 @@ function settings_rows()
                 "ENV[SPINUP_CLIMATOLOGY_START/STOP]" : "default"),
         env_setting("spinup ceiling", "$(SPINUP_SIMULATION_YEARS_MAXIMUM) simulated years",
                     "SPINUP_SIMULATION_YEARS_MAXIMUM"),
-        setting("spinup drift tolerance", "$(SPINUP_DRIFT_FAC) m firn air / year"),
+        env_setting("spinup drift tolerance", "$(SPINUP_DRIFT_FAC) m firn air / year", "SPINUP_DRIFT_FAC"),
+        env_setting("spinup base-temperature tolerance",
+                    SPINUP_BASE_TEMPERATURE_TOLERANCE === nothing ? "GEMB default" :
+                    "$(SPINUP_BASE_TEMPERATURE_TOLERANCE) K", "SPINUP_BASE_TEMPERATURE_TOLERANCE"),
         env_setting("masked-cell donor range", "$(DONOR_MAX_DISTANCE_KM) km", "DONOR_MAX_DISTANCE_KM"),
         env_setting("precipitation phase", string(PRECIPITATION_PHASE), "PRECIPITATION_PHASE"),
         env_setting("phase under ΔT", HOLD_PRECIPITATION_PHASE ? "held at the unperturbed forcing" :
@@ -561,6 +569,7 @@ function run_tile(i, tile, name, path, mp; token, cache)
                                    spinup_window = SPINUP_CLIMATOLOGY_WINDOW,
                                    simulation_years_maximum = SPINUP_SIMULATION_YEARS_MAXIMUM,
                                    convergence_drift_fac = SPINUP_DRIFT_FAC,
+                                base_temperature_tolerance = SPINUP_BASE_TEMPERATURE_TOLERANCE,
                                    drift_window = GEMB_GlacierSims.SPINUP_DRIFT_WINDOW,
                                    donor_max_distance_km = DONOR_MAX_DISTANCE_KM,
                                    climatology_method = GEMB_GlacierSims.SPINUP_CLIMATOLOGY_METHOD,
@@ -640,6 +649,7 @@ function run_tile(i, tile, name, path, mp; token, cache)
                                 spinup_window = SPINUP_CLIMATOLOGY_WINDOW,
                                 simulation_years_maximum = SPINUP_SIMULATION_YEARS_MAXIMUM,
                                 convergence_drift_fac = SPINUP_DRIFT_FAC,
+                                base_temperature_tolerance = SPINUP_BASE_TEMPERATURE_TOLERANCE,
                                 donor_max_distance_km = DONOR_MAX_DISTANCE_KM,
                                 background_black_carbon = black_carbon,
                                 effective_black_carbon = effective,
