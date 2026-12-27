@@ -445,7 +445,8 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
                                           albedo_observation.rule...)
             merge(b, (; albedo_observed_white_sky = DimArray(obs.values, (Ti(times),)),
                       albedo_observation_source = obs.source, albedo_observation_donor_lo = obs.donor_lo,
-                      albedo_observation_n_pixels = obs.n_pixels, albedo_observation_n_days = obs.n_days))
+                      albedo_observation_n_pixels = obs.n_pixels, albedo_observation_n_days = obs.n_days,
+                      albedo_observation_n_days_climatology = obs.n_days_climatology))
         end
     end
 
@@ -1128,6 +1129,7 @@ function _band_provenance(band)
         prov["albedo_observation_donor_lower"] = band.albedo_observation_donor_lo
         prov["albedo_observation_n_pixels"] = Float64(band.albedo_observation_n_pixels)
         prov["albedo_observation_n_days"] = Float64(band.albedo_observation_n_days)
+        prov["albedo_observation_n_days_climatology"] = Float64(band.albedo_observation_n_days_climatology)
     end
     for source in DOWNSCALING_SOURCES
         for key in ("glacier_decoupling_factor_n_$source",

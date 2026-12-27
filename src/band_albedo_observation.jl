@@ -14,8 +14,12 @@ validated at on-ice weather stations and firn cores:
 - a darker value is exposed ice or firn, and is kept on every day;
 - a value outside (0.05, 0.95) is dropped, as in the firn-core runs of the GEMB v2.0 paper:
   MCD43A3 albedo can exceed 1, which GEMB does not accept as an observation;
-- days before the record, and days the record does not observe, carry no observation, so the spinup
-  and every year before 2000 run free.
+- outside the record (the spinup, the years before it and any after it) each band takes its own
+  day-of-year climatology: the median of its values that pass the valid range within
+  `climatology_half_window` days of that calendar day over every year of the record, under the same
+  clear-day rule. Every year then sees the same observation statistics, so the model state carries no
+  step where the record starts or ends. A calendar day the record never observes (the northern-hemisphere
+  sample cache holds late April to mid October only) carries no observation in any year.
 
 A band the record does not observe borrows the nearest observed band of the same tile within
 `borrow_distance` (200 m); the borrowing is recorded with the band.
@@ -37,10 +41,15 @@ const BAND_ALBEDO_VALID_RANGE = (0.05, 0.95)
     BAND_ALBEDO_OBSERVATION_DEFAULTS
 
 The default rule of [`band_albedo_observation`](@ref): `snow_albedo = 0.65`,
-`clear_transmissivity = 0.6`, `borrow_distance = 200.0` m.
+`clear_transmissivity = 0.6`, `borrow_distance = 200.0` m, `climatology_outside_record = true` and
+`climatology_half_window = 7.0` days.
 """
 const BAND_ALBEDO_OBSERVATION_DEFAULTS = (; snow_albedo = 0.65, clear_transmissivity = 0.6,
-                                          borrow_distance = 200.0)
+                                          borrow_distance = 200.0, climatology_outside_record = true,
+                                          climatology_half_window = 7.0)
+
+# Fewest record values a calendar day's climatology needs before it is used.
+const BAND_ALBEDO_CLIMATOLOGY_MIN_VALUES = 3
 
 """
     read_band_albedo_record(path, tile_name) -> NamedTuple
@@ -79,27 +88,34 @@ The white-sky albedo observation of `band` on the forcing steps `times`, from a 
 ([`read_band_albedo_record`](@ref)), as `(; values, source, donor_lo, n_pixels, n_days)`:
 
 - `values`: one value per step, NaN except at the step nearest local solar noon of a day with a
-  value that passes the rule (see the module notes);
+  value that passes the rule (see the module notes), taken from the band's day-of-year climatology on a
+  day outside the record when `climatology_outside_record`;
 - `source`: one of [`BAND_ALBEDO_SOURCES`](@ref);
 - `donor_lo`: the lower edge [m] of the band whose pixels were used (the band's own when observed,
   NaN when none);
-- `n_pixels`: that band's pixel count; `n_days`: the number of steps carrying a value.
+- `n_pixels`: that band's pixel count; `n_days`: the number of steps carrying a value, of which
+  `n_days_climatology` come from the climatology.
 
 `band` needs `lo` (its lower edge [m]) and `forcing`, whose `shortwave_downward` [W m-2] gives the
 daily transmissivity against the top-of-atmosphere irradiance at (`longitude`, `latitude`) [degrees].
 
 # Keywords
-- `snow_albedo`, `clear_transmissivity`, `borrow_distance`: see
-  [`BAND_ALBEDO_OBSERVATION_DEFAULTS`](@ref).
+- `snow_albedo`, `clear_transmissivity`, `borrow_distance`, `climatology_outside_record`,
+  `climatology_half_window`: see [`BAND_ALBEDO_OBSERVATION_DEFAULTS`](@ref).
 """
 function band_albedo_observation(record, band, times::AbstractVector{DateTime}; longitude::Real,
                                  latitude::Real,
                                  snow_albedo::Real = BAND_ALBEDO_OBSERVATION_DEFAULTS.snow_albedo,
                                  clear_transmissivity::Real =
                                      BAND_ALBEDO_OBSERVATION_DEFAULTS.clear_transmissivity,
-                                 borrow_distance::Real = BAND_ALBEDO_OBSERVATION_DEFAULTS.borrow_distance)
+                                 borrow_distance::Real = BAND_ALBEDO_OBSERVATION_DEFAULTS.borrow_distance,
+                                 climatology_outside_record::Bool =
+                                     BAND_ALBEDO_OBSERVATION_DEFAULTS.climatology_outside_record,
+                                 climatology_half_window::Real =
+                                     BAND_ALBEDO_OBSERVATION_DEFAULTS.climatology_half_window)
     n = length(times)
-    none = (; values = fill(NaN, n), source = :none, donor_lo = NaN, n_pixels = 0, n_days = 0)
+    none = (; values = fill(NaN, n), source = :none, donor_lo = NaN, n_pixels = 0, n_days = 0,
+            n_days_climatology = 0)
     observed = [any(isfinite, view(record.albedo, :, i)) for i in eachindex(record.band_lo)]
     any(observed) || return none
     d = [observed[i] ? abs(record.band_lo[i] - band.lo) : typemax(Int) for i in eachindex(record.band_lo)]
@@ -110,16 +126,49 @@ function band_albedo_observation(record, band, times::AbstractVector{DateTime}; 
     τ = daily_transmissivity(band.forcing[:shortwave_downward], times; longitude, latitude)
     values = fill(NaN, n)
     column = view(record.albedo, :, i)
+    climatology = climatology_outside_record ?
+                  band_albedo_climatology(column, record.day0; half_window = climatology_half_window) : nothing
+    n_clim = 0
     for (date, k) in noon
         j = Dates.value(date - record.day0) + 1
-        checkbounds(Bool, column, j) || continue
-        a = Float64(column[j])
+        inside = checkbounds(Bool, column, j)
+        a = inside ? Float64(column[j]) :
+            climatology === nothing ? NaN : climatology[_calendar_day(date)]
         (isfinite(a) && BAND_ALBEDO_VALID_RANGE[1] < a < BAND_ALBEDO_VALID_RANGE[2]) || continue
         a >= snow_albedo && !(get(τ, date, NaN) >= clear_transmissivity) && continue
         values[k] = a
+        inside || (n_clim += 1)
     end
     return (; values, source, donor_lo = Float64(record.band_lo[i]), n_pixels = record.n_pixels[i],
-            n_days = count(isfinite, values))
+            n_days = count(isfinite, values), n_days_climatology = n_clim)
+end
+
+# The day of a leap year with the month and day of `date`, 1-366: the same calendar day in every year.
+_calendar_day(date::Date) = dayofyear(Date(2000, month(date), day(date)))
+
+"""
+    band_albedo_climatology(column, day0; half_window = 7.0) -> Vector{Float64}
+
+The day-of-year climatology of one band's daily record `column` (day 1 = `day0`): for each calendar day
+1-366 ([`_calendar_day`](@ref)), the median of the record values inside the valid range
+(`BAND_ALBEDO_VALID_RANGE`) on calendar days within `half_window` days of it, in every year of the
+record. NaN for a calendar day with fewer than `BAND_ALBEDO_CLIMATOLOGY_MIN_VALUES` such values.
+"""
+function band_albedo_climatology(column::AbstractVector, day0::Date; half_window::Real = 7.0)
+    half_window >= 0 || throw(ArgumentError("half_window must be at least 0, got $half_window"))
+    by_day = [Float64[] for _ in 1:366]
+    for j in eachindex(column)
+        a = Float64(column[j])
+        (isfinite(a) && BAND_ALBEDO_VALID_RANGE[1] < a < BAND_ALBEDO_VALID_RANGE[2]) || continue
+        push!(by_day[_calendar_day(day0 + Day(j - firstindex(column)))], a)
+    end
+    w = floor(Int, half_window)
+    clim = fill(NaN, 366)
+    for c in 1:366
+        pool = reduce(vcat, (by_day[mod1(c + o, 366)] for o in -w:w))
+        length(pool) >= BAND_ALBEDO_CLIMATOLOGY_MIN_VALUES && (clim[c] = median(pool))
+    end
+    return clim
 end
 
 """
