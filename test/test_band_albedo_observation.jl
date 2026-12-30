@@ -63,14 +63,48 @@ end
     @test band_albedo_observation(rec, far, t; kw...).source === :none
     @test all(isnan, band_albedo_observation(rec, far, t; kw...).values)
     @test band_albedo_observation(rec, far, t; kw..., borrow_distance = 300).source === :borrowed
-    # Days before the record carry nothing.
+    # Days before the record carry nothing when the climatology is off.
     early = collect(DateTime(1999, 12, 20):Hour(1):DateTime(1999, 12, 31, 23))
-    @test band_albedo_observation(rec, (; lo = 1000, forcing = DimStack((; shortwave_downward =
-        DimArray(fill(500.0, length(early)), (Ti(early),))))), early; kw...).n_days == 0
+    early_band = (; lo = 1000, forcing = DimStack((; shortwave_downward =
+        DimArray(fill(500.0, length(early)), (Ti(early),)))))
+    @test band_albedo_observation(rec, early_band, early; kw..., climatology_outside_record = false).n_days == 0
     @test_throws "unknown albedo observation settings" band_albedo_assimilation(rec; kw..., snow = 0.7)
     # Retrievals above 0.95 (MCD43A3 can exceed 1) are not observations.
     bright = read_band_albedo_record(_band_record_file([1000], (j, d) -> 1.02), "N46_E010")
     @test band_albedo_observation(bright, clear, t; kw...).n_days == 0
+end
+
+@testset "band albedo observation: climatology outside the record" begin
+    # A record of 2000-2002 whose band is 0.3 in June-August and 0.8 otherwise.
+    path = _band_record_file([1000], (j, d) -> month(Date(2000) + Day(d - 1)) in 6:8 ? 0.3 : 0.8)
+    rec = read_band_albedo_record(path, "N46_E010")
+    clim = band_albedo_climatology(view(rec.albedo, :, 1), rec.day0)
+    @test length(clim) == 366
+    @test clim[dayofyear(Date(2000, 7, 15))] ≈ 0.3 atol = 1e-6
+    @test clim[dayofyear(Date(2000, 1, 15))] ≈ 0.8 atol = 1e-6
+    # A day before the record takes the climatology of its calendar day, under the same clear-day rule:
+    # an ice value on any day, a snow value only on a clear day.
+    kw = (; longitude = 10.0, latitude = 46.0)
+    for (t0, want) in ((DateTime(1990, 7, 10), 0.3), (DateTime(1990, 1, 10), 0.8))
+        t = collect(t0:Hour(1):(t0 + Day(5) - Hour(1)))
+        toa = GEMB_ClimateForcing.solar_geometry(46.0, 10.0, t; step = Hour(1)).shortwave_toa
+        clear = (; lo = 1000, forcing = DimStack((; shortwave_downward = DimArray(0.8 .* toa, (Ti(t),)))))
+        o = band_albedo_observation(rec, clear, t; kw...)
+        @test o.n_days == 5 && o.n_days_climatology == 5
+        @test all(v -> isapprox(v, want; atol = 1e-6), filter(isfinite, o.values))
+        cloudy = (; lo = 1000, forcing = DimStack((; shortwave_downward = DimArray(0.3 .* toa, (Ti(t),)))))
+        @test band_albedo_observation(rec, cloudy, t; kw...).n_days == (want < 0.65 ? 5 : 0)
+    end
+    # Inside the record nothing comes from the climatology.
+    t = collect(DateTime(2001, 7, 1):Hour(1):DateTime(2001, 7, 3, 23))
+    toa = GEMB_ClimateForcing.solar_geometry(46.0, 10.0, t; step = Hour(1)).shortwave_toa
+    o = band_albedo_observation(rec, (; lo = 1000, forcing = DimStack((; shortwave_downward =
+        DimArray(0.8 .* toa, (Ti(t),))))), t; kw...)
+    @test o.n_days == 3 && o.n_days_climatology == 0
+    # A calendar day the record never observes has no climatology.
+    gap = read_band_albedo_record(_band_record_file([1000], (j, d) -> month(Date(2000) + Day(d - 1)) == 1 ? NaN : 0.4), "N46_E010")
+    @test isnan(band_albedo_climatology(view(gap.albedo, :, 1), gap.day0)[dayofyear(Date(2000, 1, 15))])
+    @test_throws "half_window must be at least 0" band_albedo_climatology(view(gap.albedo, :, 1), gap.day0; half_window = -1)
 end
 
 @testset "band albedo observation: a tile run assimilates it" begin

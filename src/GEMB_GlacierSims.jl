@@ -151,7 +151,7 @@ export physics_member, physics_model_parameters, physics_member_parameters, effe
 export PHYSICS_GRAIN_VARIANTS, PHYSICS_BAND_DECOUPLING, PHYSICS_IMPURITY
 
 include("band_albedo_observation.jl")
-export BAND_ALBEDO_SOURCES, BAND_ALBEDO_OBSERVATION_DEFAULTS, read_band_albedo_record,
+export BAND_ALBEDO_SOURCES, BAND_ALBEDO_OBSERVATION_DEFAULTS, read_band_albedo_record, band_albedo_climatology,
        band_albedo_observation, band_albedo_assimilation, solar_noon_steps, daily_transmissivity
 
 include("glacier_tile_run.jl")

@@ -117,7 +117,12 @@ const SPINUP_SIMULATION_YEARS_MAXIMUM =
 # Spinup exits when the FAC trend flattens; see `SPINUP_DRIFT_FAC` in `glacier_run.jl`, including why this
 # value is too loose for an ice-sheet plateau. Stated per **year** and scaled to the cycle by
 # `_spinup_drift_tolerance`, so 1e-2 is 1 cm of firn air per year whatever the cycle length.
-const SPINUP_DRIFT_FAC = 1e-2
+const SPINUP_DRIFT_FAC = parse(Float64, get(ENV, "SPINUP_DRIFT_FAC", "1e-2"))
+# Under GEMB's zero-flux spin-up base, the largest base-temperature residual [K] a converged spin-up may
+# carry (`gemb_spinup`'s `base_temperature_tolerance`). Unset keeps GEMB's default; `Inf` makes the FAC
+# drift the only exit test.
+const SPINUP_BASE_TEMPERATURE_TOLERANCE = haskey(ENV, "SPINUP_BASE_TEMPERATURE_TOLERANCE") ?
+    parse(Float64, ENV["SPINUP_BASE_TEMPERATURE_TOLERANCE"]) : nothing
 
 # The climatology the spinup repeats, fixed rather than derived from the run window. Fixing it is what
 # makes an appended update defensible: were it tied to the record, extending the record would change the
@@ -194,6 +199,10 @@ end
 # before the record, and a band without pixels borrowing the nearest observed band within 200 m.
 # `ALBEDO_RECORD` names the file, `ALBEDO_RECORD=none` runs free; with neither the default is
 # `<CLIMATE_CACHE>/modis_band_daily_white_sky.nc`, which must exist.
+# Outside the record each band takes its own day-of-year climatology of it (`band_albedo_observation`'s
+# `climatology_outside_record`), so the spinup and the years before 2000 see the same observation statistics
+# as the record years. `ALBEDO_CLIMATOLOGY=0` runs them free instead.
+const ALBEDO_CLIMATOLOGY = get(ENV, "ALBEDO_CLIMATOLOGY", "1") == "1"
 const ALBEDO_RECORD = let r = get(ENV, "ALBEDO_RECORD", joinpath(CLIMATE_CACHE, "modis_band_daily_white_sky.nc"))
     r == "none" ? nothing : (isfile(r) ? r : error("no albedo record at $r; set ALBEDO_RECORD, or ALBEDO_RECORD=none to run free"))
 end
@@ -358,7 +367,10 @@ function settings_rows()
                 "ENV[SPINUP_CLIMATOLOGY_START/STOP]" : "default"),
         env_setting("spinup ceiling", "$(SPINUP_SIMULATION_YEARS_MAXIMUM) simulated years",
                     "SPINUP_SIMULATION_YEARS_MAXIMUM"),
-        setting("spinup drift tolerance", "$(SPINUP_DRIFT_FAC) m firn air / year"),
+        env_setting("spinup drift tolerance", "$(SPINUP_DRIFT_FAC) m firn air / year", "SPINUP_DRIFT_FAC"),
+        env_setting("spinup base-temperature tolerance",
+                    SPINUP_BASE_TEMPERATURE_TOLERANCE === nothing ? "GEMB default" :
+                    "$(SPINUP_BASE_TEMPERATURE_TOLERANCE) K", "SPINUP_BASE_TEMPERATURE_TOLERANCE"),
         env_setting("masked-cell donor range", "$(DONOR_MAX_DISTANCE_KM) km", "DONOR_MAX_DISTANCE_KM"),
         env_setting("precipitation phase", string(PRECIPITATION_PHASE), "PRECIPITATION_PHASE"),
         env_setting("phase under ΔT", HOLD_PRECIPITATION_PHASE ? "held at the unperturbed forcing" :
@@ -367,6 +379,8 @@ function settings_rows()
                                                    "none", "STATION_CORRECTION"),
         env_setting("albedo assimilation", ALBEDO_RECORD === nothing ? "none (free run)" :
                                             "MODIS white-sky, clear-day rule: $(ALBEDO_RECORD)", "ALBEDO_RECORD"),
+        env_setting("albedo outside the record", ALBEDO_CLIMATOLOGY ? "band day-of-year climatology" : "free",
+                    "ALBEDO_CLIMATOLOGY"),
         background_black_carbon_setting(),
         effective_black_carbon_setting(),
         column_profiles_setting(),
@@ -552,7 +566,8 @@ function run_tile(i, tile, name, path, mp; token, cache)
     albedo = ALBEDO_RECORD === nothing ? nothing :
              band_albedo_assimilation(read_band_albedo_record(ALBEDO_RECORD, tile.name);
                                       longitude = (tile.bounds.lon_min + tile.bounds.lon_max) / 2,
-                                      latitude = (tile.bounds.lat_min + tile.bounds.lat_max) / 2)
+                                      latitude = (tile.bounds.lat_min + tile.bounds.lat_max) / 2,
+                                      climatology_outside_record = ALBEDO_CLIMATOLOGY)
     # Must carry the same settings the run below records, or a file written under one compares as current
     # against another and the change never takes effect. `run_parameter_differences` only compares keys
     # present in *both* dicts, so a setting omitted here is a setting the skip test cannot notice —
@@ -561,6 +576,7 @@ function run_tile(i, tile, name, path, mp; token, cache)
                                    spinup_window = SPINUP_CLIMATOLOGY_WINDOW,
                                    simulation_years_maximum = SPINUP_SIMULATION_YEARS_MAXIMUM,
                                    convergence_drift_fac = SPINUP_DRIFT_FAC,
+                                base_temperature_tolerance = SPINUP_BASE_TEMPERATURE_TOLERANCE,
                                    drift_window = GEMB_GlacierSims.SPINUP_DRIFT_WINDOW,
                                    donor_max_distance_km = DONOR_MAX_DISTANCE_KM,
                                    climatology_method = GEMB_GlacierSims.SPINUP_CLIMATOLOGY_METHOD,
@@ -640,6 +656,7 @@ function run_tile(i, tile, name, path, mp; token, cache)
                                 spinup_window = SPINUP_CLIMATOLOGY_WINDOW,
                                 simulation_years_maximum = SPINUP_SIMULATION_YEARS_MAXIMUM,
                                 convergence_drift_fac = SPINUP_DRIFT_FAC,
+                                base_temperature_tolerance = SPINUP_BASE_TEMPERATURE_TOLERANCE,
                                 donor_max_distance_km = DONOR_MAX_DISTANCE_KM,
                                 background_black_carbon = black_carbon,
                                 effective_black_carbon = effective,
