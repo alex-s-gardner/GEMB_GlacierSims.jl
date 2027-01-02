@@ -38,7 +38,9 @@ say(length(geoms), " outlines")
 for t in todo
     t0 = time()
     la, lo = corner(t)
-    ext = Rasters.Extents.Extent(X = (lo - PAD, lo + 2 + PAD), Y = (la - PAD, la + 2 + PAD))
+    # The padding is clipped at ±180° and ±90°: tiles on the antimeridian take their shadows from one side only.
+    ext = Rasters.Extents.Extent(X = (max(lo - PAD, -180.0), min(lo + 2 + PAD, 180.0)),
+                                 Y = (max(la - PAD, -90.0), min(la + 2 + PAD, 90.0)))
     sel = [k for k in eachindex(geoms) if exts[k].X[2] >= lo && exts[k].X[1] <= lo + 2 &&
            exts[k].Y[2] >= la && exts[k].Y[1] <= la + 2]
     if isempty(sel)
