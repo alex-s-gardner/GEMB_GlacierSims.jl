@@ -250,6 +250,19 @@ end
 # `DEBRIS_FRACTION_MIN`, is debris-free; a band with debris but no thickness is an error. A debris
 # albedo resting on fewer than `DEBRIS_ALBEDO_PIXELS_MIN` MODIS pixels is replaced by
 # `DEBRIS_ALBEDO_DEFAULT`, the median over the test tiles' well-observed debris bands.
+# Terrain shading factors per tile and band (`derive_terrain_shading_tiles.jl`), named by `TERRAIN_TABLE`. A tile
+# the table has no group for runs unshaded, and says so. Unset, every tile runs on the reanalysis's unobstructed
+# horizontal surface.
+const TERRAIN_TABLE = let p = get(ENV, "TERRAIN_TABLE", "")
+    isempty(p) ? nothing : (isfile(p) ? p : error("no terrain shading table at $p"))
+end
+function tile_terrain(name)
+    TERRAIN_TABLE === nothing && return nothing
+    ts = read_terrain_shading(TERRAIN_TABLE, name)
+    ts === nothing && @warn "terrain shading table has no factors for this tile; it runs unshaded" tile = name
+    return ts
+end
+
 const DEBRIS_TABLE = let p = get(ENV, "DEBRIS_TABLE", "")
     isempty(p) ? nothing : (isfile(p) ? p : error("no debris table at $p"))
 end
@@ -381,6 +394,8 @@ function settings_rows()
                                             "MODIS white-sky, clear-day rule: $(ALBEDO_RECORD)", "ALBEDO_RECORD"),
         env_setting("albedo outside the record", ALBEDO_CLIMATOLOGY ? "band day-of-year climatology" : "free",
                     "ALBEDO_CLIMATOLOGY"),
+        env_setting("terrain shading", TERRAIN_TABLE === nothing ? "none (unobstructed surface)" : TERRAIN_TABLE,
+                    "TERRAIN_TABLE"),
         background_black_carbon_setting(),
         effective_black_carbon_setting(),
         column_profiles_setting(),
@@ -563,6 +578,7 @@ function run_tile(i, tile, name, path, mp; token, cache)
     station = STATION_CORRECTION ? tile_station_correction(tile.core) : nothing
     deposition = tile_deposition_rate(name)
     debris = tile_debris(replace(String(name), r"\.nc$" => ""))
+    terrain = tile_terrain(replace(String(name), r"\.nc$" => ""))
     albedo = ALBEDO_RECORD === nothing ? nothing :
              band_albedo_assimilation(read_band_albedo_record(ALBEDO_RECORD, tile.name);
                                       longitude = (tile.bounds.lon_min + tile.bounds.lon_max) / 2,
@@ -587,7 +603,7 @@ function run_tile(i, tile, name, path, mp; token, cache)
                                    precipitation_phase = PRECIPITATION_PHASE,
                                    hold_precipitation_phase = HOLD_PRECIPITATION_PHASE,
                                    station_correction = station, albedo_observation = albedo,
-                                   deposition_rate = deposition, debris)
+                                   deposition_rate = deposition, debris, terrain)
 
     status = read_glacier_tile_status(path)
     disposition = FORCE ? :rebuild :
@@ -664,7 +680,7 @@ function run_tile(i, tile, name, path, mp; token, cache)
                                 precipitation_phase = PRECIPITATION_PHASE,
                                 hold_precipitation_phase = HOLD_PRECIPITATION_PHASE,
                                 station_correction = station, albedo_observation = albedo,
-                                deposition_rate = deposition, debris, on_output = profiles,
+                                deposition_rate = deposition, debris, terrain, on_output = profiles,
                                 restart = appending ? restart : nothing)
     catch err
         # The record grew by less than one usable step. Not a failure: the file already says everything

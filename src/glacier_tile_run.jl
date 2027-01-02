@@ -259,6 +259,11 @@ neither key) does not compare as current against a run that asks for either.
   the band, its spinup included; or `nothing` to run every band at `mp.impurity_dry_deposition_rate`.
   Each band's rate is recorded in its provenance (`dry_deposition_rate`), and the run parameters say
   that rates were set per band (`impurity_dry_deposition = "per_band"`).
+- `terrain = nothing`: the tile's [`TerrainShading`](@ref), or `nothing` to run on the reanalysis's
+  unobstructed horizontal surface. Each band's forcing, after its perturbation, is adjusted by
+  [`apply_terrain_shading`](@ref) at that band's factors and each step's sun, at the tile centre. Each band's
+  sky-view factor and sunlit-weighted mean beam factor are in its provenance (`terrain_sky_view`,
+  `terrain_beam_mean`), and the run parameters say terrain shading was applied (`terrain_shading`).
 - `debris = nothing`: a function of a band returning `(; fraction, thickness, albedo, albedo_clean)`,
   the band's debris-covered area fraction, the effective thickness of that debris [m], the albedo of
   its surface and the bare-ice albedo of the band's debris-free ice (`NaN` to keep the band's
@@ -326,7 +331,8 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
                            station_correction = nothing,
                            albedo_observation = nothing,
                            deposition_rate = nothing,
-                           debris = nothing)
+                           debris = nothing,
+                           terrain = nothing)
     GEMB_ClimateForcing._check_precipitation_phase(precipitation_phase)
     precipitation_phase === :threshold && hold_precipitation_phase && throw(ArgumentError(
         "hold_precipitation_phase needs precipitation_phase = :jennings2018; the threshold partition " *
@@ -432,7 +438,18 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
                                      background_black_carbon, effective_black_carbon,
                                      physics_member, precipitation_phase, hold_precipitation_phase,
                                      station_correction, albedo_observation, deposition_rate,
-                                     debris)
+                                     debris, terrain)
+
+    # Each band's terrain row and its provenance summary, attached once so every task of the band shares them.
+    if terrain !== nothing
+        terrain isa TerrainShading || throw(ArgumentError("terrain must be a TerrainShading, got $(typeof(terrain))"))
+        bands = map(bands) do b
+            k = terrain_band_index(terrain, b.lo)
+            merge(b, (; terrain_sky_view = terrain.sky_view[k],
+                      terrain_beam_mean = sum(terrain.beam[:, :, k] .* sind.(terrain.sun_elevation)) /
+                                          sum(sind.(terrain.sun_elevation) .* ones(1, length(terrain.sun_azimuth)))))
+        end
+    end
 
     # Each band's observation on the full record, before a restart trims it: a band keeps its own
     # series however `_runnable_bands` and `_bands_after` reshape the list.
@@ -499,6 +516,10 @@ function gemb_glacier_tile(tile, applied::AppliedDownscaling, band_forcing, mp::
         # The observation is attached after the perturbation: NaN marks a step without one, which the
         # adjustments' finite-value validation would refuse.
         perturbed = _perturbed_forcing(band.forcing, delta, pscale; hold_precipitation_phase)
+        terrain === nothing ||
+            (perturbed = apply_terrain_shading(perturbed, terrain, band.lo;
+                                               latitude = (tile.bounds.lat_min + tile.bounds.lat_max) / 2,
+                                               longitude = (tile.bounds.lon_min + tile.bounds.lon_max) / 2))
         albedo_observation === nothing ||
             (perturbed = _with_layer(perturbed, :albedo_observed_white_sky,
                                      parent(band.albedo_observed_white_sky)))
@@ -1118,6 +1139,10 @@ function _band_provenance(band)
     prov["bare_ice_albedo"] = Float64(band.albedo_ice)
     prov["bare_ice_albedo_source"] = Float64(bare_ice_albedo_source_code(band.albedo_ice_source))
     hasproperty(band, :dry_deposition_rate) && (prov["dry_deposition_rate"] = band.dry_deposition_rate)
+    if hasproperty(band, :terrain_sky_view)
+        prov["terrain_sky_view"] = band.terrain_sky_view
+        prov["terrain_beam_mean"] = band.terrain_beam_mean
+    end
     if hasproperty(band, :debris_fraction)
         prov["debris_fraction"] = band.debris_fraction
         prov["debris_thickness"] = band.debris_thickness
@@ -1181,7 +1206,7 @@ function tile_run_parameters(mp::ModelParameters, applied::AppliedDownscaling; s
                              physics_member = nothing, precipitation_phase::Symbol = :jennings2018,
                              hold_precipitation_phase::Bool = precipitation_phase === :jennings2018,
                              station_correction = nothing, albedo_observation = nothing,
-                             deposition_rate = nothing, debris = nothing)
+                             deposition_rate = nothing, debris = nothing, terrain = nothing)
     mp = _with_snow_loading(mp, background_black_carbon, effective_black_carbon)
     physics_member === nothing || _assert_physics_member(physics_member, mp, applied,
                                                          background_black_carbon,
@@ -1229,6 +1254,9 @@ function tile_run_parameters(mp::ModelParameters, applied::AppliedDownscaling; s
     albedo_observation === nothing || merge!(params, _albedo_observation_parameters(albedo_observation))
     deposition_rate === nothing || (params["impurity_dry_deposition"] = "per_band")
     debris === nothing || (params["debris"] = "per_band")
+    terrain === nothing || (params["terrain_shading"] = "per_band";
+                            params["terrain_resolution_m"] = terrain.resolution_m;
+                            params["terrain_horizon_distance_m"] = terrain.horizon_distance_m)
     for field in propertynames(mp)
         field in GEMB.DERIVED_PARAMETERS && continue
         params["model_" * string(field)] = getproperty(mp, field)
