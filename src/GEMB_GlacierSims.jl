@@ -154,6 +154,10 @@ include("band_albedo_observation.jl")
 export BAND_ALBEDO_SOURCES, BAND_ALBEDO_OBSERVATION_DEFAULTS, read_band_albedo_record, band_albedo_climatology,
        band_albedo_observation, band_albedo_assimilation, solar_noon_steps, daily_transmissivity
 
+include("terrain_shading.jl")
+export TerrainShading, terrain_shading, apply_terrain_shading, terrain_band_index, write_terrain_shading,
+       read_terrain_shading
+
 include("glacier_tile_run.jl")
 export gemb_glacier_tile, GlacierTileRun, tile_run_parameters, geotile_id, tile_station_correction
 export TILE_MASS_VARIABLES, TILE_HEIGHT_VARIABLES, TILE_DIAGNOSTIC_VARIABLES
