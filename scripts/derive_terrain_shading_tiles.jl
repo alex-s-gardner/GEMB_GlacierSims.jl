@@ -4,14 +4,14 @@
 # Per tile: the Copernicus GLO-30 DEM over the tile and `PAD` degrees around it (so the surrounding relief casts
 # shadows into the tile) is block-averaged to `RESOLUTION_ARCSEC` (3″, about 90 m); the tile's RGI 7.0 glacier
 # cells are rasterized on that grid at cell centres, and each cell's elevation places it in a 100 m band.
-# Tiles already in the output are skipped, so the run resumes after an interruption; every tile is written
-# straight to `<out>.d/<tile>.jls` and gathered into `<out>` at the end.
+# Every tile is written as it finishes to `<out>.d/<tile>.nc` (a file holding no group when the tile has no glacier
+# cells), and tiles already there are skipped, so the run resumes after an interruption; `<out>` gathers them at the end.
 #
 #   julia --project=. -t 48 scripts/derive_terrain_shading_tiles.jl <dem archive> <rgi7 gpkg> <tiles.txt> <out.nc>
 #
 # `<dem archive>` is a local mirror of the copernicus-dem-30m bucket (holding tileList.txt); `<tiles.txt>` one
 # tile name per line (e.g. N34_E076).
-using GEMB_GlacierSims, Rasters, ArchGDAL, GeoDataFrames, Serialization, Printf, Dates
+using GEMB_GlacierSims, Rasters, GeoDataFrames, Dates
 import GeoInterface as GI
 dem_root, rgi_path, tiles_path, out = ARGS
 const PAD = parse(Float64, get(ENV, "PAD", "0.3"))
@@ -22,7 +22,7 @@ say(x...) = (println(Dates.format(now(), "HH:MM:SS"), " ", x...); flush(stdout))
 
 tiles = filter(!isempty, strip.(readlines(tiles_path)))
 parts = out * ".d"; mkpath(parts)
-todo = filter(t -> !isfile(joinpath(parts, t * ".jls")), tiles)
+todo = filter(t -> !isfile(joinpath(parts, t * ".nc")), tiles)
 say(length(tiles), " tiles, ", length(todo), " to do")
 
 corner(t) = ((t[1] == 'S' ? -1 : 1) * parse(Int, t[2:3]), (t[5] == 'W' ? -1 : 1) * parse(Int, t[6:8]))
@@ -42,13 +42,13 @@ for t in todo
     sel = [k for k in eachindex(geoms) if exts[k].X[2] >= lo && exts[k].X[1] <= lo + 2 &&
            exts[k].Y[2] >= la && exts[k].Y[1] <= la + 2]
     if isempty(sel)
-        say(t, ": no outlines, skipped"); serialize(joinpath(parts, t * ".jls"), nothing); continue
+        say(t, ": no outlines, skipped"); write_terrain_shading(joinpath(parts, t * ".nc"), Dict{String,TerrainShading}()); continue
     end
     dem = try
         copernicus_dem_archive(dem_root, ext)
     catch e
         e isa ArgumentError && occursin("No Copernicus DEM tiles", e.msg) || rethrow()
-        say(t, ": no DEM, skipped"); serialize(joinpath(parts, t * ".jls"), nothing); continue
+        say(t, ": no DEM, skipped"); write_terrain_shading(joinpath(parts, t * ".nc"), Dict{String,TerrainShading}()); continue
     end
     f = max(1, round(Int, RESOLUTION_ARCSEC / 1))            # GLO-30 is 1″ in latitude
     d = Rasters.aggregate(Rasters.mean, read(dem), (X(f), Y(f)); skipmissingval = true)
@@ -63,19 +63,18 @@ for t in todo
     dx = abs(xs[2] - xs[1]) * 111_195 * cosd(la + 1); dy = abs(ys[2] - ys[1]) * 111_195
     z = Z[glacier .& isfinite.(Z)]
     if isempty(z)
-        say(t, ": no glacier cells on the DEM, skipped"); serialize(joinpath(parts, t * ".jls"), nothing); continue
+        say(t, ": no glacier cells on the DEM, skipped"); write_terrain_shading(joinpath(parts, t * ".nc"), Dict{String,TerrainShading}()); continue
     end
     edges = (fld(floor(Int, minimum(z)), BAND) * BAND):BAND:(fld(ceil(Int, maximum(z)), BAND) * BAND + BAND)
     ts = terrain_shading(Z, glacier; dx, dy, ysign, horizon_distance_m = HORIZON_M, band_edges = edges)
-    serialize(joinpath(parts, t * ".jls"), ts)
-    @printf("%s %s: %d cells, %d bands, sky view %.3f, %.0f s\n", Dates.format(now(), "HH:MM:SS"), t,
-            sum(ts.n_cells), length(ts.band_lo), sum(ts.sky_view .* ts.n_cells) / sum(ts.n_cells), time() - t0)
-    flush(stdout)
+    write_terrain_shading(joinpath(parts, t * ".nc"), Dict(t => ts))
+    say(t, ": ", sum(ts.n_cells), " cells, ", length(ts.band_lo), " bands, sky view ",
+        round(sum(ts.sky_view .* ts.n_cells) / sum(ts.n_cells); digits = 3), ", ", round(Int, time() - t0), " s")
 end
 
 done = Dict{String,TerrainShading}()
 for t in tiles
-    x = deserialize(joinpath(parts, t * ".jls"))
+    x = read_terrain_shading(joinpath(parts, t * ".nc"), t)
     x === nothing || (done[t] = x)
 end
 write_terrain_shading(out, done)
